@@ -1,0 +1,17 @@
+
+running 2 tests
+test tests::validates_ack ... ok
+test events::tests::acknowledged_lifecycle ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+test broken_host_is_never_success ... ok
+test real_blood_host ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+PASS actual Blood Browser -> Rust native supervisor -> Blood R3 load/play/pause/seek/status
+CONFIRMED upstream HTMLMediaElement.play remains unimplemented
+PASS navigation closes Rust supervisor and its owned Blood media host
