@@ -1,0 +1,5 @@
+PASS rejected unknown, oversized, symlink and FIFO resources
+PASS private bounded FD acquisition, source replacement, stale generation and validated seek
+PASS real Blood page -> CDP binding -> native host load/play/pause/seek/status and source replacement
+PASS host death is rejected, never reported as successful; reload recovers
+PASS navigation revokes the binding and terminates native host
