@@ -1,0 +1,153 @@
+name: Build R6 native media browser
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/r6.yml'
+      - 'browser-media-r6/**'
+      - 'rust-blood-bridge/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-browser-r6-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BLOOD_CPU: generic
+      BLOOD_QUERY_V2_COLD: '1'
+      BLOOD_VERSION: '0.0.21'
+      BROWSER_COMMIT: '9c506754218e68f97ae8f6f254641bc4c00d6dac'
+    steps:
+      - name: Check out build repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check out pinned upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: context-dot-dev/blood-browser
+          ref: '9c506754218e68f97ae8f6f254641bc4c00d6dac'
+          path: browser
+          persist-credentials: false
+      - name: Install tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/logs" "$GITHUB_WORKSPACE/out"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld binutils fonts-liberation time libsndfile1 libasound2t64 ffmpeg
+          clang --version | head -1
+          uname -a
+          free -h
+          df -h
+      - name: Provision compiler swap
+        working-directory: browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Upstream's provided memory provisioner selects the filesystem with
+          # most free space, leaves 8 GiB free, and requires >=20 GiB RAM+swap.
+          ./packaging/ci/provision-compiler-memory.sh 2>&1 | tee "$GITHUB_WORKSPACE/logs/swap.log"
+      - name: Install verified Blood compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/blood-toolchain"
+          compiler="$RUNNER_TEMP/blood-toolchain.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL             "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"             -o "$compiler"
+          echo "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c  $compiler" | sha256sum -c
+          tar -xzf "$compiler" -C "$RUNNER_TEMP/blood-toolchain"
+          "$RUNNER_TEMP/blood-toolchain/blood" --version
+          echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
+      - name: Build and test R3 media host (if supplied)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f media-lab-r3/workspace.blood ]]; then
+            echo "Standalone workflow: no R3 source supplied." 
+            exit 0
+          fi
+          cd media-lab-r3
+          {
+            blood build media_lab.main -o media-lab
+            blood test pkg/mediaproto
+            python3 test_r3.py
+            tar -czf "$GITHUB_WORKSPACE/out/media-lab-r3-generic-linux-x86_64.tar.gz" media-lab
+          } 2>&1 | tee "$GITHUB_WORKSPACE/logs/media-lab-r3.log"
+      - name: Apply R6 native media patch
+        shell: bash
+        run: python3 browser-media-r6/apply.py browser
+      - name: Build and test native Rust bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo --version
+          cd rust-blood-bridge
+          BLOOD_MEDIA_HOST="$GITHUB_WORKSPACE/media-lab-r3/media-lab" cargo test --offline
+          cargo build --offline --release
+      - name: Build full upstream browser
+        working-directory: browser
+        shell: bash
+        timeout-minutes: 70
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD | tee "$GITHUB_WORKSPACE/logs/browser-commit.txt"
+          test "$(git rev-parse HEAD)" = "$BROWSER_COMMIT"
+          log="$GITHUB_WORKSPACE/logs/memory.tsv"
+          printf 'elapsed_s\tblood_rss_kib\tmem_available_kib\tswap_total_kib\tswap_free_kib\n' > "$log"
+          start=$(date +%s)
+          (
+            while true; do
+              rss=$(ps -C blood -o rss= | awk '{n+=$1} END {print n+0}')
+              read -r available total free < <(awk '/^MemAvailable:/ {a=$2} /^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2} END {print a,t,f}' /proc/meminfo)
+              printf '%s\t%s\t%s\t%s\t%s\n' "$(( $(date +%s) - start ))" "$rss" "$available" "$total" "$free" >> "$log"
+              sleep 5
+            done
+          ) &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true; wait "$sampler" 2>/dev/null || true' EXIT
+          # Use the upstream build installer (does not install on the user's PC).
+          /usr/bin/time -v ./install.sh build --prefix "$RUNNER_TEMP/stage" 2>&1             | tee "$GITHUB_WORKSPACE/logs/browser-build.log"
+      - name: Smoke test and package browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          program="$RUNNER_TEMP/stage/bin/blood-browser"
+          "$program" version | tee "$GITHUB_WORKSPACE/logs/version.txt"
+          "$program" text 'data:text/html,<h1>blood-ci-smoke</h1>' | tee "$GITHUB_WORKSPACE/logs/smoke.txt"
+          grep -q blood-ci-smoke "$GITHUB_WORKSPACE/logs/smoke.txt"
+          file "$program" | tee "$GITHUB_WORKSPACE/logs/binary.txt"
+          ldd "$program" | tee -a "$GITHUB_WORKSPACE/logs/binary.txt"
+          tar -czf "$GITHUB_WORKSPACE/out/blood-browser-generic-linux-x86_64.tar.gz"             -C "$RUNNER_TEMP/stage/bin" blood-browser
+          cd "$GITHUB_WORKSPACE/out"
+          sha256sum *.tar.gz > SHA256SUMS.txt
+      - name: Verify actual native HTML media
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/r6-venv"
+          "$RUNNER_TEMP/r6-venv/bin/pip" install playwright==1.62.0
+          BLOOD_BROWSER="$RUNNER_TEMP/stage/bin/blood-browser" BLOOD_MEDIA_HOST="$GITHUB_WORKSPACE/media-lab-r3/media-lab" RUST_MEDIA_BRIDGE="$GITHUB_WORKSPACE/rust-blood-bridge/target/release/blood-media-bridge" "$RUNNER_TEMP/r6-venv/bin/python" browser-media-r6/test_native.py 2>&1 | tee "$GITHUB_WORKSPACE/logs/r6-native-test.log"
+      - name: Upload compiled binaries
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: r6-generic-linux-x86_64-binaries
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload diagnostic logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: r6-build-diagnostics
+          path: logs/
+          if-no-files-found: warn
+          retention-days: 7

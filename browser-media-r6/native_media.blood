@@ -1,0 +1,143 @@
+/// Experimental finite WAV playback bridge. Disabled unless explicitly enabled
+/// by the local DevTools client on a trusted blank page. No web-exposed IPC.
+namespace web
+
+pub struct NativeMediaBridge {
+    pub enabled: bool = false
+    pub opens: u64 = 0
+    pub ix: u32 = NO_SLOT
+    pub generation: u64 = 0
+    pub serial: u64 = 0
+    pub op: str = ""
+    pub outgoing: bool = false
+    pub bytes: Vec<u8> = []
+    pub target: f64 = 0.0
+    pub state: u32 = 0
+    pub wait: Option<js.Root> = .None
+}
+
+pub fn native_media_enable(mut h: Host) -> bool {
+    if h.doc.url != "about:blank" || h.view.native_media.enabled { return false }
+    h.view.native_media.enabled = true
+    h.view.native_media.opens = h.view.scripts.opens.to_u64()
+    true
+}
+
+priv fn native_media_enabled(h: Host) -> bool {
+    h.view.native_media.enabled && h.doc.url == "about:blank" && h.view.native_media.opens == h.view.scripts.opens.to_u64()
+}
+priv fn native_media_active(h: Host, ix: u32) -> bool {
+    native_media_enabled(h) && h.view.native_media.ix == ix && ix < h.html_api.media.len() &&
+        h.view.native_media.generation == h.html_api.media[ix].generation
+}
+priv fn native_media_issue(mut h: Host, op: str, target: f64) {
+    h.view.native_media.serial += 1
+    h.view.native_media.op = base.own(op)
+    h.view.native_media.target = target
+    h.view.native_media.outgoing = true
+}
+priv fn native_media_finish(mut rt: js.Runtime, success: bool, reason: str) {
+    let wait = std.mem.take(mut rt.host.view.native_media.wait)
+    if wait is .Some(root) {
+        let p = rt.rooted(root)
+        rt.unroot(root)
+        if success { rt.resolve(p, js.UNDEFINED) }
+        else { let e = html_error(mut rt, reason); rt.reject(p, e.v) }
+    }
+}
+priv fn native_media_reset(mut rt: js.Runtime, ix: u32) {
+    if !native_media_enabled(rt.host) { return }
+    if rt.host.view.native_media.ix != NO_SLOT && rt.host.view.native_media.ix != ix { return }
+    native_media_finish(mut rt, false, "AbortError")
+    rt.host.view.native_media.ix = ix
+    rt.host.view.native_media.op = ""
+    rt.host.view.native_media.outgoing = false
+    rt.host.view.native_media.bytes.clear()
+    rt.host.view.native_media.state = 0
+}
+priv fn native_media_capture(mut h: Host, ix: u32, generation: u64, move bytes: Vec<u8>) {
+    if !native_media_enabled(h) || h.view.native_media.ix != ix { return }
+    // Only inline, unprotected PCM WAV in the explicitly trusted blank page.
+    // No network/file delegation, no redirect handling, no protected media.
+    if !h.html_api.media[ix].url.starts_with("data:audio/wav") || bytes.len() > 4_194_304 { return }
+    h.view.native_media.generation = generation
+    h.view.native_media.bytes = move bytes
+    native_media_issue(mut h, "load", 0.0)
+}
+pub struct NativeMediaRequest {
+    pub generation: u64
+    pub serial: u64
+    pub op: str
+    pub target: f64
+    pub bytes: Vec<u8>
+}
+pub fn native_media_take(mut h: Host) -> Option<NativeMediaRequest> {
+    if !native_media_enabled(h) || !h.view.native_media.outgoing { return .None }
+    h.view.native_media.outgoing = false
+    let bytes = std.mem.take(mut h.view.native_media.bytes)
+    .Some(NativeMediaRequest {
+        generation: h.view.native_media.generation, serial: h.view.native_media.serial,
+        op: h.view.native_media.op.clone(), target: h.view.native_media.target, bytes: move bytes
+    })
+}
+priv fn native_media_play(mut rt: js.Runtime, ix: u32) -> js.Value fails { js.Throw } {
+    if !native_media_active(rt.host, ix) || rt.host.view.native_media.state == 0 || rt.host.view.native_media.state == 5 ||
+        rt.host.view.native_media.op != "" { fail html_error(mut rt, "NotSupportedError") }
+    let p = rt.new_promise()
+    if rt.host.view.native_media.state == 2 { rt.resolve(p, js.UNDEFINED); return p }
+    rt.host.view.native_media.wait = .Some(rt.root(p))
+    native_media_issue(mut rt.host, "play", 0.0)
+    p
+}
+priv fn native_media_pause(mut rt: js.Runtime, ix: u32) {
+    if native_media_active(rt.host, ix) && rt.host.view.native_media.state == 2 && rt.host.view.native_media.op == "" {
+        native_media_issue(mut rt.host, "pause", 0.0)
+    }
+}
+priv fn native_media_seek(mut rt: js.Runtime, ix: u32, time: f64) -> bool {
+    if !native_media_active(rt.host, ix) { return false }
+    if rt.host.view.native_media.state > 0 && rt.host.view.native_media.state < 5 && rt.host.view.native_media.op == "" &&
+        time.is_finite() && time >= 0.0 && time <= rt.host.html_api.media[ix].duration {
+        native_media_issue(mut rt.host, "seek", time)
+    }
+    true
+}
+
+/// Trusted client acknowledges one issued operation. Never synthesize successful
+/// playback from a page request. Publish state only after a matching ack.
+pub fn native_media_ack(mut rt: js.Runtime, generation: u64, serial: u64, ok: bool, state: u32, time: f64) -> bool {
+    let ix = rt.host.view.native_media.ix
+    if !native_media_active(rt.host, ix) || generation != rt.host.view.native_media.generation ||
+        serial != rt.host.view.native_media.serial || rt.host.view.native_media.outgoing || rt.host.view.native_media.op == "" { return false }
+    let op = rt.host.view.native_media.op.clone()
+    let node = rt.host.html_api.media[ix].node
+    let old = rt.host.view.native_media.state
+    if ok && (state < 1 || state > 4 || !time.is_finite() || time < 0.0 || time > rt.host.html_api.media[ix].duration ||
+        op == "load" && state != 1 || op == "play" && state != 2 || op == "pause" && state != 3) { return false }
+    rt.host.view.native_media.op = ""
+    if !ok {
+        rt.host.view.native_media.state = 5
+        rt.host.html_api.media[ix].network = 3
+        native_media_finish(mut rt, false, "NotSupportedError")
+        rt.host.view.scripts.media_events.push((ix, generation, node, "error"))
+        return true
+    }
+    rt.host.view.native_media.state = state
+    rt.host.html_api.media[ix].time = time
+    if op == "load" {
+        rt.host.view.scripts.media_events.push((ix, generation, node, "loadeddata"))
+        rt.host.view.scripts.media_events.push((ix, generation, node, "canplay"))
+    } else if op == "play" {
+        rt.host.view.scripts.media_events.push((ix, generation, node, "play"))
+        rt.host.view.scripts.media_events.push((ix, generation, node, "playing"))
+    } else if op == "pause" {
+        rt.host.view.scripts.media_events.push((ix, generation, node, "pause"))
+    } else if op == "seek" {
+        rt.host.view.scripts.media_events.push((ix, generation, node, "seeking"))
+        rt.host.view.scripts.media_events.push((ix, generation, node, "timeupdate"))
+        rt.host.view.scripts.media_events.push((ix, generation, node, "seeked"))
+    }
+    if state == 4 && old != 4 { rt.host.view.scripts.media_events.push((ix, generation, node, "ended")) }
+    native_media_finish(mut rt, true, "")
+    true
+}
