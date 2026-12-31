@@ -1,0 +1,117 @@
+/// No capabilities, FFI, filesystem paths, URLs or device names in the wire protocol.
+namespace mediaproto
+
+@derive(Copy)
+pub enum Command { Play, Pause, Seek(u64), Status, Quit, Invalid }
+
+pub struct Request {
+    pub generation: u64 = 0
+    pub serial: u64 = 0
+    pub command: Command = .Invalid
+}
+
+priv fn number(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    for c in s.chars() { if c < 48 || c > 57 { return .None } }
+    (try std.num.parse_u64(s)).ok()
+}
+
+pub fn parse(s: str) -> Request {
+    let fields = s.split(" ")
+    if fields.len() < 3 || fields.len() > 4 { return Request {} }
+    let .Some(generation) = number(fields[0]) else { return Request {} }
+    let .Some(serial) = number(fields[1]) else { return Request {} }
+    if generation == 0 || serial == 0 { return Request {} }
+    let command: Command = if fields.len() == 4 {
+        if fields[2] == "seek" {
+            if number(fields[3]) is .Some(frame) { .Seek(frame) } else { .Invalid }
+        } else { .Invalid }
+    } else {
+        match fields[2] {
+            "play" => .Play
+            "pause" => .Pause
+            "status" => .Status
+            "quit" => .Quit
+            _ => .Invalid
+        }
+    }
+    Request { generation, serial, command }
+}
+
+pub struct Gate {
+    pub generation: u64
+    priv last_serial: u64 = 0
+}
+
+pub fn Gate.accept(mut g: Gate, req: Request) -> bool {
+    if req.generation != g.generation || req.serial <= g.last_serial || req.command is .Invalid { return false }
+    g.last_serial = req.serial
+    true
+}
+
+/// Browser-side view. A new source invalidates the old generation; stale results
+/// cannot mutate the new element. The real transport must be trusted and ordered.
+@derive(Copy)
+pub struct Snapshot {
+    pub accepted: bool = false
+    pub generation: u64
+    pub serial: u64
+    pub state: u32
+    pub position: u64
+    pub duration: u64
+    pub rate: u32
+}
+
+pub struct View {
+    pub generation: u64 = 0
+    pub next_serial: u64 = 0
+    pub applied: u64 = 0
+    pub snapshot: Option<Snapshot> = .None
+}
+pub fn View.begin(mut v: View) -> bool {
+    if v.generation == std.u64.MAX { return false }
+    v.generation += 1
+    v.next_serial = 0
+    v.applied = 0
+    v.snapshot = .None
+    true
+}
+pub fn View.issue(mut v: View) -> Option<u64> {
+    if v.generation == 0 || v.next_serial == std.u64.MAX { return .None }
+    v.next_serial += 1
+    .Some(v.next_serial)
+}
+pub fn View.apply(mut v: View, s: Snapshot) -> bool {
+    if !s.accepted || s.generation != v.generation || s.serial <= v.applied || s.serial > v.next_serial ||
+        s.position > s.duration || s.state < 1 || s.state > 5 || s.rate < 8000 || s.rate > 192000 { return false }
+    v.applied = s.serial
+    v.snapshot = .Some(s)
+    true
+}
+pub fn Gate.new(generation: u64) -> Gate { Gate { generation } }
+
+test "generation gate rejects stale, duplicate and malformed commands" {
+    let gate = Gate.new(7)
+    assert gate.accept(parse("7 1 play"))
+    assert !gate.accept(parse("7 1 pause"))
+    assert !gate.accept(parse("6 2 pause"))
+    assert !gate.accept(parse("7 2 seek -1"))
+    assert gate.accept(parse("7 2 seek 96000"))
+    assert !gate.accept(parse("7 18446744073709551616 quit"))
+    assert gate.accept(parse("7 3 quit"))
+}
+test "new media generation ignores stale and unsolicited responses" {
+    let view = View {}
+    assert view.begin()
+    assert view.issue() is .Some(1)
+    let s = Snapshot { accepted: true, generation: 1, serial: 1, state: 2, position: 20, duration: 500, rate: 48000 }
+    assert view.apply(s)
+    assert !view.apply(Snapshot { generation: 1, serial: 1, state: 2, position: 20, duration: 500, rate: 48000 })
+    assert !view.apply(s)
+    assert view.begin()
+    assert view.issue() is .Some(1)
+    assert !view.apply(s)
+    assert !view.apply(Snapshot { accepted: true, generation: 2, serial: 2, state: 2, position: 0, duration: 100, rate: 48000 })
+    assert !view.apply(Snapshot { accepted: true, generation: 2, serial: 1, state: 2, position: 101, duration: 100, rate: 48000 })
+    assert view.apply(Snapshot { accepted: true, generation: 2, serial: 1, state: 1, position: 0, duration: 100, rate: 48000 })
+}

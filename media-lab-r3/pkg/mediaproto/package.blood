@@ -1,0 +1,5 @@
+Package {
+    name: "mediaproto"
+    version: "0.3.0"
+    caps: []
+}

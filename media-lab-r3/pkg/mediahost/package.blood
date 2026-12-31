@@ -1,0 +1,11 @@
+Package {
+    name: "mediahost"
+    version: "0.3.0"
+    entry: "media_lab.main"
+    caps: [.Env, .Stdio]
+    deps: [Dep { name: "mediaproto" }]
+    ffi: Ffi {
+        symbols: ["mp_*"]
+        linux: Link { c_sources: ["player.c"], libs: ["dl"] }
+    }
+}
