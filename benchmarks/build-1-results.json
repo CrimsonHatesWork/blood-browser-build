@@ -1,0 +1,99 @@
+{
+  "cdp_ready_ms": 6.74,
+  "no_page": {
+    "pss_median_mib": 7.37,
+    "pss_peak_mib": 7.37,
+    "rss_median_mib": 8.05,
+    "cpu_pct_one_core": 0.0,
+    "processes": 1
+  },
+  "blank_tab": {
+    "pss_median_mib": 18.25,
+    "pss_peak_mib": 18.25,
+    "rss_median_mib": 25.63,
+    "cpu_pct_one_core": 0.33,
+    "processes": 2
+  },
+  "500_rows_load_ms": 18.61,
+  "500_rows_idle": {
+    "pss_median_mib": 24.16,
+    "pss_peak_mib": 24.16,
+    "rss_median_mib": 31.78,
+    "cpu_pct_one_core": 0.0,
+    "processes": 2
+  },
+  "500_rows_count": 500,
+  "capabilities": {
+    "Audio": "function",
+    "MediaSource": "undefined",
+    "AudioContext": "undefined",
+    "WebAssembly": "object",
+    "fetch": "function",
+    "crypto": "object",
+    "WebSocket": "function",
+    "canPlayAAC": "probably",
+    "canPlayWav": "maybe",
+    "play": "NotSupportedError",
+    "eme": "NotSupportedError"
+  },
+  "after_tab_close": {
+    "pss_median_mib": 9.3,
+    "pss_peak_mib": 29.48,
+    "rss_median_mib": 9.98,
+    "cpu_pct_one_core": null,
+    "processes": 2
+  },
+  "media_status": {
+    "generation": 7,
+    "serial": 1,
+    "accepted": true,
+    "ok": true,
+    "state": 1,
+    "position": 0,
+    "duration": 960000,
+    "rate": 48000,
+    "channels": 2,
+    "bits": 32,
+    "drm": false
+  },
+  "media_idle": {
+    "pss_median_mib": 2.56,
+    "pss_peak_mib": 2.56,
+    "rss_median_mib": 3.35,
+    "cpu_pct_one_core": 0.0,
+    "processes": 1
+  },
+  "media_play": {
+    "generation": 7,
+    "serial": 2,
+    "accepted": true,
+    "ok": true,
+    "state": 2,
+    "position": 0,
+    "duration": 960000,
+    "rate": 48000,
+    "channels": 2,
+    "bits": 32,
+    "drm": false
+  },
+  "media_playing": {
+    "pss_median_mib": 2.57,
+    "pss_peak_mib": 2.57,
+    "rss_median_mib": 3.36,
+    "cpu_pct_one_core": 1.77,
+    "processes": 1
+  },
+  "media_position": {
+    "generation": 7,
+    "serial": 3,
+    "accepted": true,
+    "ok": true,
+    "state": 4,
+    "position": 960000,
+    "duration": 960000,
+    "rate": 48000,
+    "channels": 2,
+    "bits": 32,
+    "drm": false
+  }
+}
