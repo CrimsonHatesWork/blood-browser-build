@@ -1,0 +1,46 @@
+name: Verify exact Slipmat Electron CDM baseline
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/electron-baseline.yml'
+      - 'electron-cdm-baseline/**'
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install exact official Electron release
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1 unzip binutils
+          mkdir -p "$RUNNER_TEMP/ecs-release" "$RUNNER_TEMP/ecs"
+          cd "$RUNNER_TEMP/ecs-release"
+          gh release download 'v44.1.0+wvcus' --repo castlabs/electron-releases --pattern 'electron-*-linux-x64.zip' --pattern 'SHASUMS256.txt'
+          sha256sum --ignore-missing -c SHASUMS256.txt
+          files=(electron-*-linux-x64.zip)
+          test "${#files[@]}" -eq 1
+          unzip -q "${files[0]}" -d "$RUNNER_TEMP/ecs"
+          "$RUNNER_TEMP/ecs/electron" --no-sandbox --version
+      - name: Verify vendor CDM using normal Electron EME API
+        run: |
+          set -euo pipefail
+          export CDM_BASELINE_PROFILE="$RUNNER_TEMP/isolated-cdm-profile"
+          # The ephemeral runner contains no credentials. Only a trusted local
+          # fixture is rendered; the vendor updater performs its normal download.
+          timeout 210s xvfb-run -a "$RUNNER_TEMP/ecs/electron" --no-sandbox --disable-gpu "$GITHUB_WORKSPACE/electron-cdm-baseline/main.js"
+          find "$CDM_BASELINE_PROFILE" "$RUNNER_TEMP/ecs" -type f -name libwidevinecdm.so -print0 |
+            while IFS= read -r -d '' cdm; do
+              echo "CDM present; ELF architecture and public ABI:"
+              file "$cdm"
+              readelf -W --dyn-syms "$cdm" | grep -E 'InitializeCdmModule_|DeinitializeCdmModule|CreateCdmInstance|GetCdmVersion'
+            done
+          # No artifact upload: vendor binaries and profile remain on the ephemeral runner.
