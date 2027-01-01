@@ -1,129 +1,176 @@
-/// Experimental finite WAV playback bridge. Disabled unless explicitly enabled
-/// by the local DevTools client on a trusted blank page. No web-exposed IPC.
+/// R14: a private, rooted runtime object stores fixture media state. The
+/// document stores only its packed heap/root identifier (one u64).
 namespace web
 
-pub fn native_media_enable(mut h: Host) -> bool {
-    if h.doc.url != "about:blank" || h.html_api.native_media_enabled { return false }
-    h.html_api.native_media_enabled = true
-    h.html_api.native_media_opens = h.view.scripts.opens.to_u64()
+priv fn native_media_object(rt: js.Runtime) -> js.Value {
+    let packed = rt.host.html_api.native_media_probe
+    if packed == 0 || rt.host.doc.url != "about:blank" { return js.UNDEFINED }
+    let root = js.Root { ix: packed.to_u32(), heap: (packed >> 32).to_u32() }
+    if root.heap == 0 || !rt.owns(root) { return js.UNDEFINED }
+    let obj = rt.rooted(root)
+    if !obj.is_object() || rt.hidden(obj,0).as_num() != rt.host.view.scripts.opens.to_u64().to_f64() { return js.UNDEFINED }
+    obj
+}
+pub fn native_media_enable(mut rt: js.Runtime) -> bool {
+    if rt.host.doc.url != "about:blank" || rt.host.html_api.native_media_probe != 0 || rt.serial == 0 { return false }
+    let obj = rt.new_object_with(js.NULL, js.CLASS_OBJECT, 9)
+    let root = rt.root(obj)
+    rt.host.html_api.native_media_probe = (root.heap.to_u64() << 32) | root.ix.to_u64()
+    let opens = rt.host.view.scripts.opens.to_u64()
+    rt.set_hidden(obj,0,js.Value.uint(opens))
+    rt.set_hidden(obj,1,js.Value.uint(NO_SLOT.to_u64()))
+    for i in 2u32..8u32 { rt.set_hidden(obj,i,js.Value.int(0)) }
+    rt.set_hidden(obj,8,js.UNDEFINED)
     true
 }
-
-priv fn native_media_enabled(h: Host) -> bool {
-    h.html_api.native_media_enabled && h.doc.url == "about:blank" && h.html_api.native_media_opens == h.view.scripts.opens.to_u64()
+priv fn nm_get(rt: js.Runtime, obj: js.Value, slot: u32) -> u64 {
+    rt.hidden(obj,slot).as_num().to_u64()
 }
-priv fn native_media_active(h: Host, ix: u32) -> bool {
-    native_media_enabled(h) && h.html_api.native_media_ix == ix && ix < h.html_api.media.len() &&
-        h.html_api.native_media_generation == h.html_api.media[ix].generation
+priv fn nm_set(mut rt: js.Runtime, obj: js.Value, slot: u32, value: u64) {
+    rt.set_hidden(obj,slot,js.Value.uint(value))
 }
-priv fn native_media_issue(mut h: Host, op: str, target: f64) {
-    h.html_api.native_media_serial += 1
-    h.html_api.native_media_op = base.own(op)
-    h.html_api.native_media_target = target
-    h.html_api.native_media_outgoing = true
+// slots: opens, element, generation, serial, operation, outgoing, target,
+// decoder state, pending play promise. No state is reachable from page JS.
+priv fn native_media_for(rt: js.Runtime, ix: u32) -> js.Value {
+    let obj = native_media_object(rt)
+    if !obj.is_object() || nm_get(rt,obj,1) != ix.to_u64() || ix >= rt.host.html_api.media.len() ||
+        nm_get(rt,obj,2) != rt.host.html_api.media[ix].generation { return js.UNDEFINED }
+    obj
 }
-priv fn native_media_finish(mut rt: js.Runtime, success: bool, reason: str) {
-    let wait = std.mem.take(mut rt.host.html_api.native_media_wait)
-    if wait is .Some(root) {
-        let p = rt.rooted(root)
-        rt.unroot(root)
-        if success { rt.resolve(p, js.UNDEFINED) }
-        else { let e = html_error(mut rt, reason); rt.reject(p, e.v) }
+priv fn native_media_state(rt: js.Runtime, ix: u32) -> u32 {
+    let obj = native_media_for(rt,ix)
+    if !obj.is_object() { return 0 }
+    nm_get(rt,obj,7).to_u32()
+}
+priv fn native_media_op(rt: js.Runtime, ix: u32) -> u32 {
+    let obj = native_media_for(rt,ix)
+    if !obj.is_object() { return 0 }
+    nm_get(rt,obj,4).to_u32()
+}
+priv fn native_media_issue(mut rt: js.Runtime, obj: js.Value, op: u32, target: f64) -> bool {
+    let serial = nm_get(rt,obj,3)
+    if serial >= 9007199254740991 { return false }
+    nm_set(mut rt,obj,3,serial+1)
+    nm_set(mut rt,obj,4,op.to_u64())
+    nm_set(mut rt,obj,5,1)
+    rt.set_hidden(obj,6,js.Value.num(target))
+    true
+}
+priv fn native_media_finish(mut rt: js.Runtime, obj: js.Value, success: bool, reason: str) {
+    let p = rt.hidden(obj,8)
+    if !p.is_undefined() {
+        rt.set_hidden(obj,8,js.UNDEFINED)
+        if success { rt.resolve(p,js.UNDEFINED) }
+        else { let e = html_error(mut rt,reason); rt.reject(p,e.v) }
     }
 }
 priv fn native_media_reset(mut rt: js.Runtime, ix: u32) {
-    if !native_media_enabled(rt.host) { return }
-    if rt.host.html_api.native_media_ix != NO_SLOT && rt.host.html_api.native_media_ix != ix { return }
-    native_media_finish(mut rt, false, "AbortError")
-    rt.host.html_api.native_media_ix = ix
-    rt.host.html_api.native_media_op = ""
-    rt.host.html_api.native_media_outgoing = false
-    rt.host.html_api.native_media_bytes.clear()
-    rt.host.html_api.native_media_state = 0
-}
-priv fn native_media_capture(mut h: Host, ix: u32, generation: u64, bytes: [u8]) {
-    if !native_media_enabled(h) || h.html_api.native_media_ix != ix { return }
-    // Only inline, unprotected PCM WAV in the explicitly trusted blank page.
-    // No network/file delegation, no redirect handling, no protected media.
-    if !h.html_api.media[ix].url.starts_with("data:audio/wav") || bytes.len() > 4_194_304 { return }
-    h.html_api.native_media_generation = generation
-    h.html_api.native_media_bytes = std.slice.to_vec(bytes)
-    native_media_issue(mut h, "load", 0.0)
+    let obj = native_media_object(rt)
+    if !obj.is_object() { return }
+    let old = nm_get(rt,obj,1).to_u32()
+    if old != NO_SLOT && old != ix { return }
+    native_media_finish(mut rt,obj,false,"AbortError")
+    nm_set(mut rt,obj,1,ix.to_u64())
+    let generation = rt.host.html_api.media[ix].generation
+    nm_set(mut rt,obj,2,generation)
+    nm_set(mut rt,obj,4,0)
+    nm_set(mut rt,obj,5,0)
+    nm_set(mut rt,obj,7,0)
 }
 pub struct NativeMediaRequest {
     pub generation: u64
     pub serial: u64
     pub op: str
     pub target: f64
-    pub bytes: Vec<u8>
+    pub data: str
 }
-pub fn native_media_take(mut h: Host) -> Option<NativeMediaRequest> {
-    if !native_media_enabled(h) || !h.html_api.native_media_outgoing { return .None }
-    h.html_api.native_media_outgoing = false
-    let bytes = std.mem.take(mut h.html_api.native_media_bytes)
+pub fn native_media_take(mut rt: js.Runtime) -> Option<NativeMediaRequest> {
+    let obj = native_media_object(rt)
+    if !obj.is_object() { return .None }
+    let ix = nm_get(rt,obj,1).to_u32()
+    if !native_media_for(rt,ix).is_object() { return .None }
+    // The existing native loader has already verified PCM WAV metadata.
+    // Only an explicitly enabled blank page and inline base64 WAV qualify.
+    // The original source bytes remain in the DOM source URL, no extra copy
+    // is retained in the host or exposed to arbitrary web origins.
+    if nm_get(rt,obj,7) == 0 && nm_get(rt,obj,4) == 0 {
+        let url = rt.host.html_api.media[ix].url.clone()
+        if !rt.host.html_api.media[ix].duration.is_finite() || !url.starts_with("data:audio/wav;base64,") ||
+            url.len() > 5_592_430 { return .None }
+        if !native_media_issue(mut rt,obj,1,0.0) { return .None }
+    }
+    if nm_get(rt,obj,5) != 1 { return .None }
+    let op = nm_get(rt,obj,4)
+    let data = if op == 1 { base.own(rt.host.html_api.media[ix].url[22..]) } else { "" }
+    nm_set(mut rt,obj,5,0)
     .Some(NativeMediaRequest {
-        generation: h.html_api.native_media_generation, serial: h.html_api.native_media_serial,
-        op: h.html_api.native_media_op.clone(), target: h.html_api.native_media_target, bytes: move bytes
+        generation: nm_get(rt,obj,2), serial: nm_get(rt,obj,3),
+        op: if op == 1 { "load" } else if op == 2 { "play" } else if op == 3 { "pause" } else { "seek" },
+        target: rt.hidden(obj,6).as_num(), data: move data
     })
 }
 priv fn native_media_play(mut rt: js.Runtime, ix: u32) -> js.Value fails { js.Throw } {
-    if !native_media_active(rt.host, ix) || rt.host.html_api.native_media_state == 0 || rt.host.html_api.native_media_state == 5 ||
-        rt.host.html_api.native_media_op != "" { fail html_error(mut rt, "NotSupportedError") }
+    let obj = native_media_for(rt,ix)
+    if !obj.is_object() || nm_get(rt,obj,7) == 0 || nm_get(rt,obj,7) == 5 || nm_get(rt,obj,4) != 0 {
+        fail html_error(mut rt,"NotSupportedError")
+    }
     let p = rt.new_promise()
-    if rt.host.html_api.native_media_state == 2 { rt.resolve(p, js.UNDEFINED); return p }
-    rt.host.html_api.native_media_wait = .Some(rt.root(p))
-    native_media_issue(mut rt.host, "play", 0.0)
+    if nm_get(rt,obj,7) == 2 { rt.resolve(p,js.UNDEFINED); return p }
+    if !native_media_issue(mut rt,obj,2,0.0) { fail html_error(mut rt,"NotSupportedError") }
+    rt.set_hidden(obj,8,p)
     p
 }
 priv fn native_media_pause(mut rt: js.Runtime, ix: u32) {
-    if native_media_active(rt.host, ix) && rt.host.html_api.native_media_state == 2 && rt.host.html_api.native_media_op == "" {
-        native_media_issue(mut rt.host, "pause", 0.0)
+    let obj = native_media_for(rt,ix)
+    if obj.is_object() && nm_get(rt,obj,7) == 2 && nm_get(rt,obj,4) == 0 {
+        let _ = native_media_issue(mut rt,obj,3,0.0)
     }
 }
 priv fn native_media_seek(mut rt: js.Runtime, ix: u32, time: f64) -> bool {
-    if !native_media_active(rt.host, ix) { return false }
-    if rt.host.html_api.native_media_state > 0 && rt.host.html_api.native_media_state < 5 && rt.host.html_api.native_media_op == "" &&
-        time.is_finite() && time >= 0.0 && time <= rt.host.html_api.media[ix].duration {
-        native_media_issue(mut rt.host, "seek", time)
+    let obj = native_media_for(rt,ix)
+    if !obj.is_object() { return false }
+    let state = nm_get(rt,obj,7)
+    if state > 0 && state < 5 && nm_get(rt,obj,4) == 0 && time.is_finite() && time >= 0.0 &&
+        time <= rt.host.html_api.media[ix].duration {
+        let _ = native_media_issue(mut rt,obj,4,time)
     }
     true
 }
-
-/// Trusted client acknowledges one issued operation. Never synthesize successful
-/// playback from a page request. Publish state only after a matching ack.
 pub fn native_media_ack(mut rt: js.Runtime, generation: u64, serial: u64, ok: bool, state: u32, time: f64) -> bool {
-    let ix = rt.host.html_api.native_media_ix
-    if !native_media_active(rt.host, ix) || generation != rt.host.html_api.native_media_generation ||
-        serial != rt.host.html_api.native_media_serial || rt.host.html_api.native_media_outgoing || rt.host.html_api.native_media_op == "" { return false }
-    let op = rt.host.html_api.native_media_op.clone()
+    let obj = native_media_object(rt)
+    if !obj.is_object() { return false }
+    let ix = nm_get(rt,obj,1).to_u32()
+    if !native_media_for(rt,ix).is_object() || generation != nm_get(rt,obj,2) ||
+        serial != nm_get(rt,obj,3) || nm_get(rt,obj,5) != 0 || nm_get(rt,obj,4) == 0 { return false }
+    let op = nm_get(rt,obj,4)
     let node = rt.host.html_api.media[ix].node
-    let old = rt.host.html_api.native_media_state
+    let old = nm_get(rt,obj,7)
     if ok && (state < 1 || state > 4 || !time.is_finite() || time < 0.0 || time > rt.host.html_api.media[ix].duration ||
-        op == "load" && state != 1 || op == "play" && state != 2 || op == "pause" && state != 3) { return false }
-    rt.host.html_api.native_media_op = ""
+        op == 1 && state != 1 || op == 2 && state != 2 || op == 3 && state != 3) { return false }
+    nm_set(mut rt,obj,4,0)
     if !ok {
-        rt.host.html_api.native_media_state = 5
+        nm_set(mut rt,obj,7,5)
         rt.host.html_api.media[ix].network = 3
-        native_media_finish(mut rt, false, "NotSupportedError")
-        rt.host.view.scripts.media_events.push((ix, generation, node, "error"))
+        native_media_finish(mut rt,obj,false,"NotSupportedError")
+        rt.host.view.scripts.media_events.push((ix,generation,node,"error"))
         return true
     }
-    rt.host.html_api.native_media_state = state
+    nm_set(mut rt,obj,7,state.to_u64())
     rt.host.html_api.media[ix].time = time
-    if op == "load" {
-        rt.host.view.scripts.media_events.push((ix, generation, node, "loadeddata"))
-        rt.host.view.scripts.media_events.push((ix, generation, node, "canplay"))
-    } else if op == "play" {
-        rt.host.view.scripts.media_events.push((ix, generation, node, "play"))
-        rt.host.view.scripts.media_events.push((ix, generation, node, "playing"))
-    } else if op == "pause" {
-        rt.host.view.scripts.media_events.push((ix, generation, node, "pause"))
-    } else if op == "seek" {
-        rt.host.view.scripts.media_events.push((ix, generation, node, "seeking"))
-        rt.host.view.scripts.media_events.push((ix, generation, node, "timeupdate"))
-        rt.host.view.scripts.media_events.push((ix, generation, node, "seeked"))
+    if op == 1 {
+        rt.host.view.scripts.media_events.push((ix,generation,node,"loadeddata"))
+        rt.host.view.scripts.media_events.push((ix,generation,node,"canplay"))
+    } else if op == 2 {
+        rt.host.view.scripts.media_events.push((ix,generation,node,"play"))
+        rt.host.view.scripts.media_events.push((ix,generation,node,"playing"))
+    } else if op == 3 {
+        rt.host.view.scripts.media_events.push((ix,generation,node,"pause"))
+    } else if op == 4 {
+        rt.host.view.scripts.media_events.push((ix,generation,node,"seeking"))
+        rt.host.view.scripts.media_events.push((ix,generation,node,"timeupdate"))
+        rt.host.view.scripts.media_events.push((ix,generation,node,"seeked"))
     }
-    if state == 4 && old != 4 { rt.host.view.scripts.media_events.push((ix, generation, node, "ended")) }
-    native_media_finish(mut rt, true, "")
+    if state == 4 && old != 4 { rt.host.view.scripts.media_events.push((ix,generation,node,"ended")) }
+    native_media_finish(mut rt,obj,true,"")
     true
 }

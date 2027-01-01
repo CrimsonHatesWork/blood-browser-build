@@ -2,10 +2,6 @@ name: R11 isolate Blood compiler access refusals
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/compiler-isolation-r11.yml'
-      - 'compiler-isolation-r11/**'
 
 permissions:
   contents: read
