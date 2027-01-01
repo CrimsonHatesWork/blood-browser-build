@@ -1,1 +1,1 @@
-Package { name: "probe", version: "0.1.0", entry: "mseprobe.main", caps: [.Env, .Stdio, .Fs], deps: [Dep { name: "mseframe" }] }
+Package { name: "probe", version: "0.1.0", entry: "mseprobe.main", deps: [Dep { name: "mseframe" }] }
