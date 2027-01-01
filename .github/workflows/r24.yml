@@ -1,0 +1,47 @@
+name: Test R24 incremental AAC pipeline
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/r24.yml'
+      - 'stream-media-r24/**'
+permissions:
+  contents: read
+jobs:
+  stream:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install native codec headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg clang libavformat-dev libavcodec-dev libavutil-dev libasound2t64 pkg-config
+      - name: Compile streaming decoder and sink
+        working-directory: stream-media-r24
+        run: |
+          set -euo pipefail
+          clang -std=c11 -O2 -Wall -Wextra -Werror stream_decoder.c pcm_sink.c $(pkg-config --cflags --libs libavformat libavcodec libavutil) -ldl -lm -o "$RUNNER_TEMP/decoder"
+          clang -std=c11 -O2 -Wall -Wextra -Werror pcm_fixture_main.c pcm_sink.c -ldl -o "$RUNNER_TEMP/sink"
+          cargo build --offline --release
+      - name: Require native ALSA progress before EOF
+        working-directory: stream-media-r24
+        run: |
+          set -euo pipefail
+          R24_DECODER="$RUNNER_TEMP/decoder" python3 test_stream.py
+          R24_SINK="$RUNNER_TEMP/sink" python3 test_stream.py
+          python3 - <<'PY'
+          import pathlib,struct,sys,os
+          sys.path.insert(0,'../native-mse-r23')
+          from fixture import make_fixture
+          f=make_fixture();at=0
+          for _ in range(6):at+=struct.unpack_from('>I',f,at)[0]
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          (root/'fixture.mp4').write_bytes(f)
+          (root/'early').write_text(str(at))
+          PY
+          target/release/blood-stream-fixture "$RUNNER_TEMP/decoder" "$RUNNER_TEMP/fixture.mp4" "$(cat "$RUNNER_TEMP/early")"
+          if printf 'invalid' | "$RUNNER_TEMP/decoder"; then exit 1; fi
+          if head -c 32 "$RUNNER_TEMP/fixture.mp4" | "$RUNNER_TEMP/decoder"; then exit 1; fi
