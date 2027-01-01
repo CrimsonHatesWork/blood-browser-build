@@ -55,13 +55,13 @@ priv fn native_media_reset(mut rt: js.Runtime, ix: u32) {
     rt.host.view.native_media.bytes.clear()
     rt.host.view.native_media.state = 0
 }
-priv fn native_media_capture(mut h: Host, ix: u32, generation: u64, move bytes: Vec<u8>) {
+priv fn native_media_capture(mut h: Host, ix: u32, generation: u64, bytes: [u8]) {
     if !native_media_enabled(h) || h.view.native_media.ix != ix { return }
     // Only inline, unprotected PCM WAV in the explicitly trusted blank page.
     // No network/file delegation, no redirect handling, no protected media.
     if !h.html_api.media[ix].url.starts_with("data:audio/wav") || bytes.len() > 4_194_304 { return }
     h.view.native_media.generation = generation
-    h.view.native_media.bytes = move bytes
+    h.view.native_media.bytes = std.slice.to_vec(bytes)
     native_media_issue(mut h, "load", 0.0)
 }
 pub struct NativeMediaRequest {

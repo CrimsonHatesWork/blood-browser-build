@@ -20,7 +20,7 @@ edit(web/'html_media.blood',[
     ('pub fn HTMLMediaElement_play(mut rt: js.Runtime) -> js.Value fails { js.Throw } { fail html_error(mut rt, "NotSupportedError") }','pub fn HTMLMediaElement_play(mut rt: js.Runtime, this: base.NodeId) -> js.Value fails { js.Throw } {\n    let i = media_ix(mut rt.host, this)\n    native_media_play(mut rt, i)?\n}'),
     ('    HTMLMediaElement_set_current_time(mut rt, this, 0.0)\n    media_request(mut rt.host, this)','    let i = media_ix(mut rt.host, this)\n    native_media_reset(mut rt, i)\n    rt.host.html_api.media[i].time = 0.0\n    media_request(mut rt.host, this)'),
     ('    rt.host.html_api.media[i].time = value','    if !native_media_seek(mut rt, i, value) { rt.host.html_api.media[i].time = value }'),
-    ('        h.html_api.media[i].candidates.clear()','        h.html_api.media[i].candidates.clear()\n        native_media_capture(mut h, i, generation, move data)'),
+    ('        h.html_api.media[i].candidates.clear()','        h.html_api.media[i].candidates.clear()\n        native_media_capture(mut h, i, generation, data.view_of())'),
 ])
 p=web/'gen_html.blood'
 s=p.read_text()
