@@ -1,0 +1,40 @@
+name: R22 MusicKit SDK bootstrap compatibility
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/musickit-bootstrap-r22.yml'
+      - 'musickit-bootstrap-r22/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsndfile1 libasound2t64
+          python3 -m pip install --break-system-packages playwright
+      - name: Verify known-good R14 browser
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p r14
+          gh run download 53160064662 --repo "$GITHUB_REPOSITORY" --name r6-generic-linux-x86_64-binaries --dir r14
+          cd r14
+          sha256sum -c SHA256SUMS.txt
+          tar -xzf blood-browser-generic-linux-x86_64.tar.gz
+      - name: Probe public SDK bootstrap without authentication or media
+        env:
+          BLOOD_BROWSER: ${{ github.workspace }}/r14/blood-browser
+        run: python3 musickit-bootstrap-r22/probe.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: musickit-bootstrap-capabilities
+          path: musickit-bootstrap.json
