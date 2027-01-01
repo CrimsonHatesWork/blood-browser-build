@@ -67,7 +67,7 @@ class Host final : public cdm::Host_10 {
   }
   void SetTimer(int64_t delay, void* context) override {
     std::lock_guard<std::mutex> guard(lock);
-    if (delay < 0 || delay > 86_400_000 || timers.size() >= 64) {
+    if (delay < 0 || delay > 86400000 || timers.size() >= 64) {
       unsupported("timer outside bounds");
       return;
     }
