@@ -1,0 +1,35 @@
+name: Test R7 private Slipmat browser transport
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/r7.yml'
+      - 'slipmat-bridge-r7/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch previously verified baseline build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 53004778341 --repo "$GITHUB_REPOSITORY" --name generic-linux-x86_64-binaries --dir baseline
+          cd baseline
+          sha256sum -c SHA256SUMS.txt
+          tar -xzf blood-browser-generic-linux-x86_64.tar.gz
+      - name: Verify private Rust transport and capability probe
+        run: |
+          set -euo pipefail
+          rustc --edition 2024 -D warnings slipmat-bridge-r7/test_pipe.rs -o /tmp/pipe-test
+          /tmp/pipe-test baseline/blood-browser
+          cd slipmat-bridge-r7
+          cargo clippy --all-targets -- -D warnings
+          cargo run --release -- ../baseline/blood-browser
