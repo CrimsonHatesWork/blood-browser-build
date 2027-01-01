@@ -19,7 +19,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p cdm-host-r9/include
-          for f in content_decryption_module.h content_decryption_module_export.h LICENSE; do
+          for f in content_decryption_module.h content_decryption_module_export.h; do
+            echo "Fetching $f"
             curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "https://chromium.googlesource.com/chromium/cdm/+/de15835e4369e8915bfb86744e158c847c96d936/$f?format=TEXT" | base64 -d > "cdm-host-r9/include/$f"
           done
       - name: Compile and test
