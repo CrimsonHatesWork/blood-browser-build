@@ -1,0 +1,100 @@
+namespace mseframe
+
+// Bounded incremental ISO-BMFF framing. This deliberately does not interpret
+// encryption, decode samples, or claim MediaSource API conformance.
+pub const LIMIT: u64 = 8_388_608
+pub struct Segment {
+    pub init: bool
+    pub bytes: Vec<u8>
+}
+pub struct Framer {
+    priv buffer: Vec<u8> = []
+    priv offset: u64 = 0
+    priv ftyp: bool = false
+    priv initialized: bool = false
+    priv fragment: bool = false
+    priv failed: bool = false
+}
+priv fn Framer.bad(mut s: Framer) -> Option<Vec<Segment>> {
+    s.failed = true
+    s.buffer.clear()
+    .None
+}
+pub fn Framer.append(mut s: Framer, data: [u8]) -> Option<Vec<Segment>> {
+    if s.failed || data.len() > LIMIT - s.buffer.len() { return s.bad() }
+    for b in data { s.buffer.push(b) }
+    let result: Vec<Segment> = []
+    while s.buffer.len() - s.offset >= 8 {
+        let at = s.offset
+        let small = std.bytes.load_u32_be(s.buffer.view_of(), at)
+        let header: u64 = if small == 1 { 16 } else { 8 }
+        if s.buffer.len() - at < header { break }
+        let size = if small == 1 { std.bytes.load_u64_be(s.buffer.view_of(), at+8) } else { small.to_u64() }
+        if size < header || size > LIMIT { return s.bad() }
+        if size > s.buffer.len() - at { break }
+        let kind = std.bytes.load_u32_be(s.buffer.view_of(), at+4)
+        let end = at + size
+        let emit = false
+        let init = false
+        // ftyp, moov, moof, mdat and allowed top-level ancillary boxes.
+        if kind == 0x66747970 {
+            if s.ftyp || s.initialized || s.fragment { return s.bad() }
+            s.ftyp = true
+        } else if kind == 0x6d6f6f76 {
+            if !s.ftyp || s.initialized || s.fragment { return s.bad() }
+            s.initialized = true
+            emit = true
+            init = true
+        } else if kind == 0x6d6f6f66 {
+            if !s.initialized || s.fragment { return s.bad() }
+            s.fragment = true
+        } else if kind == 0x6d646174 {
+            if !s.initialized || !s.fragment { return s.bad() }
+            s.fragment = false
+            emit = true
+        } else if kind == 0x6d667261 {
+            // End index is not a media segment. Ignore only at a clean boundary.
+            if !s.initialized || s.fragment || at != 0 { return s.bad() }
+            let rest = std.slice.to_vec(s.buffer[end..])
+            s.buffer = move rest
+            s.offset = 0
+            continue
+        } else if kind != 0x66726565 && kind != 0x736b6970 && kind != 0x73747970 &&
+                  kind != 0x73696478 && kind != 0x656d7367 && kind != 0x70726674 {
+            return s.bad()
+        }
+        s.offset = end
+        if emit {
+            let bytes = std.slice.to_vec(s.buffer[..end])
+            let rest = std.slice.to_vec(s.buffer[end..])
+            result.push(Segment { init, bytes: move bytes })
+            s.buffer = move rest
+            s.offset = 0
+        }
+    }
+    .Some(move result)
+}
+pub fn Framer.complete(s: Framer) -> bool {
+    !s.failed && s.initialized && !s.fragment && s.buffer.is_empty()
+}
+
+test "partial headers and bodies preserve complete segments" {
+    let s = Framer {}
+    let .Some(a) = s.append(b"\x00\x00\x00") else { assert false; return }
+    assert a.is_empty()
+    let .Some(b) = s.append(b"\x08ftyp\x00\x00\x00\x08moov\x00\x00\x00") else { assert false; return }
+    assert b.len() == 1 && b[0].init && b[0].bytes.len() == 16
+    let .Some(c) = s.append(b"\x08moof\x00\x00\x00\x09mdatX") else { assert false; return }
+    assert c.len() == 1 && !c[0].init && c[0].bytes.len() == 17
+    assert s.complete()
+}
+test "incomplete and invalid framing fails closed" {
+    let s = Framer {}
+    assert s.append(b"\x00\x00\x00\x00mdat").is_none()
+    assert s.append(b"\x00\x00\x00\x08ftyp").is_none()
+    let other = Framer {}
+    assert other.append(b"\x00\x00\x00\x08mdat").is_none()
+    let incomplete = Framer {}
+    assert incomplete.append(b"\x00\x00\x00\x08ftyp").is_some()
+    assert !incomplete.complete()
+}

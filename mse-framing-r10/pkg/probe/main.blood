@@ -1,0 +1,24 @@
+namespace mseprobe
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    let data = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded_nofollow(args[0], mseframe.LIMIT)?)
+    let framer = mseframe.Framer {}
+    let at: u64 = 0
+    let initial: u64 = 0
+    let media: u64 = 0
+    let total: u64 = 0
+    while at < data.len() {
+        let end = (at + 37).min(data.len())
+        let .Some(segments) = framer.append(data[at..end]) else { return 3 }
+        for segment in segments {
+            if segment.init { initial += 1 } else { media += 1 }
+            total += segment.bytes.len()
+        }
+        at = end
+    }
+    if !framer.complete() || initial != 1 || media < 2 { return 4 }
+    std.sys.Stdio.eprintln("PASS framed $initial initialization segment and $media media segments, $total bytes")
+    0
+}
