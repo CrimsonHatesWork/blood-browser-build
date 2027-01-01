@@ -1,0 +1,439 @@
+--- a/crates/climat/src/ui.rs
++++ b/crates/climat/src/ui.rs
+@@ -563,6 +563,7 @@
+         Stage::SignedOut => "[Enter] Sign in to Apple Music".into(),
+         Stage::Broken { detail } => format!("Playback unavailable: {detail}"),
+         Stage::Ready => String::new(),
++        Stage::Prototype => "Blood local playback prototype".into(),
+     }
+ }
+ 
+--- a/crates/slipmat/src/app/mod.rs
++++ b/crates/slipmat/src/app/mod.rs
+@@ -116,6 +116,7 @@
+     /// Signed out. Apple's own login window is one click away.
+     SignedOut,
+     Ready,
++    Prototype,
+     /// Apple changed the page, or the CDM is unavailable. Names the fix.
+     Broken(String),
+ }
+@@ -727,7 +728,7 @@
+                         set_open: model.show_queue,
+                         // The bar is only meaningful once there is a player.
+                         // Not a `#[watch]`. See `sync_animated`.
+-                        set_reveal_bottom_bar: matches!(model.stage, Stage::Ready),
++                        set_reveal_bottom_bar: matches!(model.stage, Stage::Ready | Stage::Prototype),
+ 
+                         // Dragged shut, or clicked away from — the model has to
+                         // learn about it or the next toggle fights the widget.
+@@ -1724,7 +1725,7 @@
+         Animated {
+             sidebar: self.show_sidebar,
+             queue: self.show_queue,
+-            bottom_bar: matches!(self.stage, Stage::Ready),
++            bottom_bar: matches!(self.stage, Stage::Ready | Stage::Prototype),
+             osd: self.osd_shown,
+         }
+     }
+--- a/crates/slipmat/src/app/status.rs
++++ b/crates/slipmat/src/app/status.rs
+@@ -26,7 +26,7 @@
+ fn startup_page(stage: &Stage) -> &'static str {
+     match stage {
+         Stage::Starting | Stage::Connecting => "loading",
+-        Stage::SignedOut | Stage::Broken(_) | Stage::Ready => "status",
++        Stage::SignedOut | Stage::Broken(_) | Stage::Ready | Stage::Prototype => "status",
+     }
+ }
+ 
+@@ -140,6 +140,9 @@
+         // whichever section you are in, and taking over the Apple Music pane to
+         // say "Loading your library" reads as the whole app being stuck; the
+         // sidebar spinners cover that instead.
++        if matches!(self.stage, Stage::Prototype) {
++            return "status";
++        }
+         if !self.showing_library() && !matches!(self.stage, Stage::Ready) {
+             // A dead sidecar or a signed-out session outranks everything: no
+             // section has anything to show.
+@@ -212,7 +215,7 @@
+ 
+     pub(super) fn icon(&self) -> &'static str {
+         match self.stage {
+-            Stage::Ready => "audio-x-generic-symbolic",
++            Stage::Ready | Stage::Prototype => "audio-x-generic-symbolic",
+             // The app's own icon, not a generic avatar: this is the first
+             // thing anyone sees, and it should say which program is asking.
+             Stage::SignedOut => crate::APP_ID,
+@@ -227,6 +230,7 @@
+             Stage::Connecting => "Connecting to Apple Music".into(),
+             Stage::SignedOut => "Welcome to Slipmat".into(),
+             Stage::Broken(_) => "Playback unavailable".into(),
++            Stage::Prototype => "Blood browser prototype".into(),
+             Stage::Ready => self
+                 .mirror
+                 .now_playing()
+@@ -245,6 +249,7 @@
+                  It needs an active Apple Music subscription."
+                 .into(),
+             Stage::Broken(why) => why.clone(),
++            Stage::Prototype => "Local test playback only. Apple Music and Widevine are unavailable.".into(),
+             Stage::Ready => self
+                 .mirror
+                 .now_playing()
+--- a/crates/slipmat/src/app/supervise.rs
++++ b/crates/slipmat/src/app/supervise.rs
+@@ -139,6 +139,7 @@
+                 self.stage = match stage {
+                     DaemonStage::Connecting => Stage::Connecting,
+                     DaemonStage::Ready => Stage::Ready,
++                    DaemonStage::Prototype => Stage::Prototype,
+                     DaemonStage::SignedOut => Stage::SignedOut,
+                     // The loud failure rule 4 demands.
+                     DaemonStage::Broken { detail } => Stage::Broken(detail),
+--- a/crates/slipmat/src/components/player_view/mod.rs
++++ b/crates/slipmat/src/components/player_view/mod.rs
+@@ -1162,6 +1162,7 @@
+     }
+ 
+     fn sync_spectrum(&mut self, sender: &ComponentSender<Self>) {
++        if slipmat_core::ipc::prototype_mode() { return; }
+         if !self.render_focused || !self.spectrum_on
+             || !self.snap.queue_open
+             || !self.snap.playing
+@@ -1215,6 +1216,10 @@
+     }
+ 
+     fn sync_lyrics(&mut self, sender: &ComponentSender<Self>) {
++        if slipmat_core::ipc::prototype_mode() {
++            self.lyrics.message("Lyrics are unavailable for the local test fixture");
++            return;
++        }
+         if !self.render_focused { return; }
+         let visible = self.lyrics_shown && self.snap.queue_open && self.snap.active;
+         let track_id = if visible { self.snap.track_id.clone() } else { None };
+--- a/crates/slipmat/src/main.rs
++++ b/crates/slipmat/src/main.rs
+@@ -25,7 +25,11 @@
+     // `RelmApp::new` calls `gtk::init()` and — because we enable relm4's
+     // `libadwaita` feature — `adw::init()` too. So there's deliberately no adw
+     // init here.
+-    let app = RelmApp::new(APP_ID);
++    let app = if slipmat_core::ipc::prototype_mode() {
++        RelmApp::new("dev.miguelrincon.Slipmat.Prototype")
++    } else {
++        RelmApp::new(APP_ID)
++    };
+     setup_icon();
+ 
+     // Load preferences and apply the colour scheme before the window is shown,
+--- a/crates/slipmat-core/src/ipc.rs
++++ b/crates/slipmat-core/src/ipc.rs
+@@ -28,7 +28,15 @@
+ /// Where the daemon listens. `$XDG_RUNTIME_DIR` is per-user and cleared on
+ /// logout, which is what a socket wants — a stale one in `~` outlives the
+ /// process that made it.
++pub fn prototype_mode() -> bool {
++    std::env::var_os("SLIPMAT_BLOOD_PROTOTYPE_SOCKET").is_some()
++}
++
+ pub fn socket_path() -> Option<std::path::PathBuf> {
++    if let Some(path) = std::env::var_os("SLIPMAT_BLOOD_PROTOTYPE_SOCKET") {
++        let path = std::path::PathBuf::from(path);
++        return path.is_absolute().then_some(path);
++    }
+     let dir = std::env::var("XDG_RUNTIME_DIR")
+         .ok()
+         .filter(|d| !d.is_empty())?;
+@@ -59,6 +67,10 @@
+         return Ok(stream);
+     }
+ 
++    if prototype_mode() {
++        return Err(std::io::Error::new(std::io::ErrorKind::NotConnected,
++            "Blood prototype daemon is not listening; refusing Electron fallback"));
++    }
+     tracing::info!(daemon = %exe.display(), "no daemon listening — starting one");
+     let mut command = std::process::Command::new(exe);
+     command
+@@ -560,6 +572,8 @@
+     Connecting,
+     /// Ready to play.
+     Ready,
++    /// Isolated local playback test; no Apple authorization.
++    Prototype,
+     /// No Apple session. A client cannot fix this — sign-in needs a window.
+     SignedOut,
+     /// Broken in a way a restart will not fix.
+--- a/crates/slipmat-core/src/player/blood_fixture.rs
++++ b/crates/slipmat-core/src/player/blood_fixture.rs
+@@ -9,14 +9,23 @@
+ use std::{fs::{self, File, OpenOptions}, io::{Seek, SeekFrom, Write}, os::unix::fs::OpenOptionsExt, path::Path, thread, time::{Duration, Instant}};
+ 
+ pub struct BloodFixturePlayer { browser: Session, page: String, bridge: Bridge, generation:u64, model:PlayerState }
+-fn fixture() -> Vec<u8> {
++fn fixture(tone: bool) -> Vec<u8> {
+     let size=12*48000*2_u32;
+     let mut b=Vec::with_capacity(size as usize+44);
+     b.extend(b"RIFF");b.extend((36+size).to_le_bytes());b.extend(b"WAVEfmt ");
+     b.extend(16_u32.to_le_bytes());b.extend(1_u16.to_le_bytes());b.extend(1_u16.to_le_bytes());
+     b.extend(48000_u32.to_le_bytes());b.extend(96000_u32.to_le_bytes());
+     b.extend(2_u16.to_le_bytes());b.extend(16_u16.to_le_bytes());b.extend(b"data");b.extend(size.to_le_bytes());
+-    b.resize(44+size as usize,0);b
++    b.resize(44+size as usize,0);
++    if tone {
++        for (i, sample) in b[44..].chunks_exact_mut(2).enumerate() {
++            let t=i as f64 / 48000.0;
++            let envelope=(t/0.025).min(1.0).min((12.0-t)/0.025);
++            let value=(1200.0*envelope*(std::f64::consts::TAU*440.0*t).sin()) as i16;
++            sample.copy_from_slice(&value.to_le_bytes());
++        }
++    }
++    b
+ }
+ fn private_file(bytes:&[u8])->Result<File> {
+     let path=std::env::temp_dir().join(format!("slipmat-blood-fixture-{}.wav",std::process::id()));
+@@ -41,17 +50,21 @@
+ }
+ impl BloodFixturePlayer {
+     pub fn open(browser:&Path,host:&Path)->Result<Self> {
++        Self::open_with_output(browser,host,false)
++    }
++
++    pub fn open_with_output(browser:&Path,host:&Path,audible:bool)->Result<Self> {
+         let mut browser=Session::new(browser)?;
+         let target=browser.call("Target.createTarget",json!({"url":"about:blank"}),None)?;
+         let target=target["targetId"].as_str().context("missing target")?;
+         let page=browser.call("Target.attachToTarget",json!({"targetId":target,"flatten":true}),None)?;
+         let page=page["sessionId"].as_str().context("missing session")?.to_owned();
+         browser.call("Blood.mediaEnable",json!({}),Some(&page)).context("requires a native-media Blood build, R14 or later")?;
+-        let wav=fixture();let encoded=STANDARD.encode(&wav);
++        let wav=fixture(audible);let encoded=STANDARD.encode(&wav);
+         eval(&mut browser,&page,&format!("window.a=new Audio({});document.body.appendChild(a);a.load();true",json!(format!("data:audio/wav;base64,{encoded}"))))?;
+         let r=take(&mut browser,&page,"load")?;
+         ensure!(r["data"].as_str()==Some(&encoded),"unexpected fixture bytes");
+-        let mut bridge=Bridge::new(host,"null")?;
++        let mut bridge=Bridge::new(host,if audible {"default"} else {"null"})?;
+         let snap=bridge.load(private_file(&wav)?)?;
+         ensure!(snap.state==State::Ready,"decoder failed to load");
+         ack(&mut browser,&page,&r,snap)?;
+@@ -59,7 +72,7 @@
+         let mut player=Self{browser,page,bridge,generation:snap.generation,model};
+         // Use the same existing event decoder and projection as the daemon,
+         // but never emit authorization, tokens or a fake WidevineReady event.
+-        let item=json!({"id":"slipmat-test-fixture","title":"Synthetic silence fixture","artist":"Slipmat prototype","durationMs":snap.duration_ms()});
++        let item=json!({"id":"slipmat-test-fixture","title":if audible {"Synthetic 440 Hz test tone"} else {"Synthetic silence fixture"},"artist":"Slipmat prototype","durationMs":snap.duration_ms()});
+         let event:Event=serde_json::from_value(json!({"event":"nowPlaying","item":item,"queue":{"position":0,"items":[item]}}))?;
+         player.model.apply(&event);player.publish(snap);Ok(player)
+     }
+@@ -69,6 +82,7 @@
+         self.model.apply(&Event::Position{position_ms:s.position_ms(),duration_ms:s.duration_ms()});
+     }
+     pub fn command(&mut self,c:Command)->Result<()> {
++        self.refresh()?;
+         let paused=!self.model.state.is_playing();
+         let (js,op)=match c {
+             Command::Play if paused=>("window.played=false;window.failed=false;a.play().then(()=>played=true,()=>failed=true);true".to_owned(),"play"),
+@@ -86,8 +100,40 @@
+         if op=="pause" {ensure!(eval(&mut self.browser,&self.page,"a.paused")?==true,"Blood did not acknowledge pause");}
+         self.publish(s);Ok(())
+     }
++    fn refresh(&mut self)->Result<Snapshot> {
++        let s=self.bridge.status(self.generation)?;
++        ensure!(s.state!=State::Failed,"native audio worker failed");
++        if s.state==State::Ended && self.model.state!=PlaybackState::Ended {
++            // R14 has no unsolicited native-state update. Synchronize the DOM
++            // at the already reached end position using its existing seek ack.
++            eval(&mut self.browser,&self.page,"a.currentTime=a.duration;true")?;
++            let op=take(&mut self.browser,&self.page,"seek")?;
++            ack(&mut self.browser,&self.page,&op,s)?;
++        }
++        self.publish(s);
++        Ok(s)
++    }
++
++    pub fn ipc_snapshot(&mut self)->Result<crate::ipc::Snapshot> {
++        self.refresh()?;
++        let item=self.model.now_playing.as_ref().context("missing fixture item")?;
++        Ok(crate::ipc::Snapshot {
++            track_id:item.id.clone(), title:item.title.clone(), artist:item.artist.clone(),
++            album:item.album.clone(), position_ms:self.model.position_ms,
++            duration_ms:self.model.duration_ms, playing:self.model.state.is_playing(),
++            volume:self.model.volume, ..Default::default()
++        })
++    }
++
++    pub fn ipc_queue(&self)->crate::ipc::Event {
++        crate::ipc::Event::Queue {
++            items:self.model.queue.iter().map(crate::ipc::QueueItem::from).collect(),
++            position:self.model.queue_position,
++        }
++    }
++
+     pub fn report(&mut self)->Result<Value> {
+-        let s=self.bridge.status(self.generation)?;self.publish(s);
++        let s=self.refresh()?;
+         Ok(json!({"backend":"blood-fixture","synthetic":true,"widevineVerified":false,"appleMusicVerified":false,
+             "state":if self.model.state.is_playing(){"playing"}else if s.state==State::Ended{"ended"}else{"paused"},
+             "positionMs":self.model.position_ms,"durationMs":self.model.duration_ms,"queueLength":self.model.queue.len(),"title":self.model.now_playing.as_ref().map(|i|&i.title)}))
+--- /dev/null
++++ b/crates/slipmatd/src/blood_ipc.rs
+@@ -0,0 +1,132 @@
++// SPDX-FileCopyrightText: 2027 Slipmat custom contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! The isolated Blood player speaks the existing Slipmat frontend protocol.
++//! No account, normal socket, MPRIS registration, persistence or Electron.
++use anyhow::{Context,Result,ensure};
++use slipmat_core::{ipc::{self,Event,Request,Stage,Transport},player::{blood_fixture::BloodFixturePlayer,protocol::Command}};
++use std::{os::unix::fs::PermissionsExt,path::{Path,PathBuf},time::Duration};
++use tokio::{io::{AsyncBufReadExt,AsyncWriteExt,BufReader},net::{UnixListener,UnixStream}};
++
++struct SocketGuard(PathBuf);
++impl Drop for SocketGuard {
++    fn drop(&mut self) { let _=std::fs::remove_file(&self.0); }
++}
++
++pub fn run(inherited_pipe:bool)->Result<()> {
++    let mut args=std::env::args_os().skip(2);
++    let browser=args.next().context("provide Blood browser executable")?;
++    let host=args.next().context("provide audio worker executable")?;
++    let audible=match args.next().as_deref() {
++        None=>false,
++        Some(s) if s=="--audible"=>true,
++        _=>anyhow::bail!("expected optional --audible"),
++    };
++    ensure!(args.next().is_none(),"unexpected argument");
++    let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build()?;
++    if inherited_pipe {
++        // A preconnected Unix socket on stdin avoids creating a listener in
++        // sandboxes which allow socketpair but not socket/bind/connect.
++        use std::os::fd::AsFd;
++        let stream=std::os::unix::net::UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
++        stream.peer_addr().context("stdin is not a connected Unix socket")?;
++        stream.set_nonblocking(true)?;
++        return runtime.block_on(async {
++            let stream=UnixStream::from_std(stream)?;
++            let mut player=BloodFixturePlayer::open_with_output(Path::new(&browser),Path::new(&host),audible)?;
++            client(stream,&mut player).await?;
++            Ok(())
++        });
++    }
++    ensure!(ipc::prototype_mode(),"set SLIPMAT_BLOOD_PROTOTYPE_SOCKET");
++    let path=ipc::socket_path().context("prototype socket must be absolute")?;
++    let parent=path.parent().context("missing socket directory")?;
++    ensure!(parent.metadata()?.permissions().mode() & 0o777 == 0o700,
++        "prototype socket needs a private 0700 parent directory");
++    ensure!(path.file_name().is_some_and(|s|s=="blood-prototype.sock"),"use blood-prototype.sock, not the installed daemon socket");
++    runtime.block_on(async {
++        let listener=UnixListener::bind(&path)?;
++        let _guard=SocketGuard(path);
++        let mut player=BloodFixturePlayer::open_with_output(Path::new(&browser),Path::new(&host),audible)?;
++        let mut terminate=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
++        loop {
++            let stream=tokio::select! {
++                conn=listener.accept()=>conn?.0,
++                _=tokio::signal::ctrl_c()=>break,
++                _=terminate.recv()=>break,
++            };
++            let result=tokio::select! {
++                result=client(stream,&mut player)=>result,
++                _=tokio::signal::ctrl_c()=>break,
++                _=terminate.recv()=>break,
++            };
++            match result {
++                Ok(true)=>break,
++                Ok(false)=>player.command(Command::Pause)?,
++                Err(err)=>return Err(err),
++            }
++        }
++        Ok(())
++    })
++}
++
++async fn send(write:&mut tokio::net::unix::OwnedWriteHalf,event:Event)->Result<()> {
++    let mut data=serde_json::to_vec(&event)?;data.push(b'\n');
++    tokio::time::timeout(Duration::from_secs(3),write.write_all(&data)).await??;
++    Ok(())
++}
++
++async fn client(stream:UnixStream,player:&mut BloodFixturePlayer)->Result<bool> {
++    let (read,mut write)=stream.into_split();
++    let mut lines=BufReader::new(read).lines();
++    let mut subscribed=false;
++    let mut snapshot=player.ipc_snapshot()?;
++    let mut tick=tokio::time::interval(Duration::from_millis(500));
++    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
++    loop {
++        let response=tokio::select! {
++            biased;
++            line=lines.next_line()=>{
++                let Some(line)=line? else{return Ok(false)};
++                if line.len()>8192 {anyhow::bail!("oversized client request")}
++                let request=match serde_json::from_str::<Request>(&line){
++                    Ok(r)=>r,Err(_)=>{
++                        send(&mut write,Event::Error{detail:"Invalid prototype request".into()}).await?;
++                        continue;
++                    }
++                };
++                match request {
++                    Request::Quit=>return Ok(true),
++                    Request::Subscribe=>{subscribed=true;Some(Event::Snapshot(snapshot.clone()))},
++                    Request::Stage=>Some(Event::Stage(Stage::Prototype)),
++                    Request::Snapshot=>{snapshot=player.ipc_snapshot()?;Some(Event::Snapshot(snapshot.clone()))},
++                    Request::Queue=>Some(player.ipc_queue()),
++                    Request::FetchAppleLyrics{generation,track_id}=>Some(Event::AppleLyrics{generation,track_id,ttml:None}),
++                    Request::Transport(verb)=>{
++                        let command=match verb {
++                            Transport::Play=>Some(Command::Play),
++                            Transport::Pause=>Some(Command::Pause),
++                            Transport::PlayPause=>Some(Command::PlayPause),
++                            Transport::Seek{position_ms} if position_ms<=snapshot.duration_ms=>Some(Command::Seek{position_ms}),
++                            _=>None,
++                        };
++                        if let Some(command)=command{
++                            if let Err(err)=player.command(command){
++                                send(&mut write,Event::Stage(Stage::Broken{detail:"Blood prototype audio failed".into()})).await?;
++                                return Err(err);
++                            }
++                            snapshot=player.ipc_snapshot()?;
++                            if snapshot.playing {tick.reset();}
++                            Some(Event::Snapshot(snapshot.clone()))
++                        } else {Some(Event::Error{detail:"Transport unsupported by local test fixture".into()})}
++                    }
++                    _=>Some(Event::Error{detail:"Apple Music commands are unavailable in local prototype mode".into()}),
++                }
++            }
++            _=tick.tick(),if subscribed && snapshot.playing=>{
++                snapshot=player.ipc_snapshot()?;
++                Some(Event::Snapshot(snapshot.clone()))
++            }
++        };
++        if let Some(event)=response {send(&mut write,event).await?;}
++    }
++}
+--- a/crates/slipmatd/src/main.rs
++++ b/crates/slipmatd/src/main.rs
+@@ -15,6 +15,8 @@
+ 
+ #[cfg(target_os = "linux")]
+ mod blood_fixture;
++#[cfg(target_os = "linux")]
++mod blood_ipc;
+ mod bus;
+ mod discord;
+ mod heal;
+@@ -28,6 +30,13 @@
+ use tracing_subscriber::EnvFilter;
+ 
+ fn main() -> Result<()> {
++    #[cfg(target_os = "linux")]
++    if let Some(mode) = std::env::args_os().nth(1) {
++        if mode == "--blood-prototype-ipc" || mode == "--blood-prototype-ipc-pipe" {
++            return blood_ipc::run(mode == "--blood-prototype-ipc-pipe");
++        }
++    }
++    anyhow::ensure!(!slipmat_core::ipc::prototype_mode(), "prototype socket requires explicit --blood-prototype-ipc");
+     #[cfg(target_os = "linux")]
+     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--blood-prototype")) {
+         return blood_fixture::run();

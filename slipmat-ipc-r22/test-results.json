@@ -1,0 +1,80 @@
+{
+  "ipcSilence": {
+    "ipcPassed": true,
+    "actualSlipmatDaemon": true,
+    "frontendWireProtocol": true,
+    "stage": "prototype",
+    "playPauseSeek": true,
+    "playingTicks": true,
+    "replayAfterEnd": true,
+    "pausedIdle": true,
+    "queue": true,
+    "rejectsAppleCommands": true,
+    "disconnectPauses": null,
+    "listenerVerified": false,
+    "inheritedSocketpair": true,
+    "cleanShutdown": true,
+    "appleMusicVerified": false,
+    "widevineVerified": false
+  },
+  "ipcTone": {
+    "ipcPassed": true,
+    "actualSlipmatDaemon": true,
+    "frontendWireProtocol": true,
+    "stage": "prototype",
+    "playPauseSeek": true,
+    "playingTicks": true,
+    "replayAfterEnd": true,
+    "pausedIdle": true,
+    "queue": true,
+    "rejectsAppleCommands": true,
+    "disconnectPauses": null,
+    "listenerVerified": false,
+    "inheritedSocketpair": true,
+    "cleanShutdown": true,
+    "audibleToneFixture": true,
+    "physicalAudioVerified": false,
+    "appleMusicVerified": false,
+    "widevineVerified": false
+  },
+  "console": {
+    "prototypePassed": true,
+    "actualSlipmatDaemon": true,
+    "synthetic": true,
+    "appleMusicVerified": false,
+    "widevineVerified": false,
+    "processPss": [
+      {
+        "name": "slipmatd",
+        "pssMiB": 11.13
+      },
+      {
+        "name": "blood-browser",
+        "pssMiB": 12.08
+      },
+      {
+        "name": "exe",
+        "pssMiB": 42.56
+      },
+      {
+        "name": "media-lab",
+        "pssMiB": 2.58
+      }
+    ],
+    "sampledTotalPssMiB": 68.35,
+    "fullProcessTreeSampled": true
+  },
+  "gtkReleaseCompiled": true,
+  "gtkWindowVerified": false,
+  "sdkBootstrap": {
+    "runId": 53166552814,
+    "MusicKit": "object",
+    "sdkLoadedEvent": true,
+    "configure": "function",
+    "getInstance": "function",
+    "MediaSource": "undefined",
+    "EME": "function",
+    "appleMusicVerified": false,
+    "widevineVerified": false
+  }
+}
