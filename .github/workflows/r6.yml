@@ -21,7 +21,8 @@ jobs:
     timeout-minutes: 90
     env:
       BLOOD_CPU: generic
-      BLOOD_QUERY_V2_COLD: '1'
+      # Alternate query engine: investigate identical access refusals in modified builds.
+      BLOOD_QUERY_V2_COLD: '0'
       BLOOD_VERSION: '0.0.21'
       BROWSER_COMMIT: '9c506754218e68f97ae8f6f254641bc4c00d6dac'
     steps:

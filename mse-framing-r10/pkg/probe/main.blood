@@ -4,7 +4,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
     let args = std.os.args()
     if args.len() != 1 { return 2 }
     let data = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded_nofollow(args[0], mseframe.LIMIT)?)
-    let framer = mseframe.Framer {}
+    let framer = mseframe.Framer.new()
     let at: u64 = 0
     let initial: u64 = 0
     let media: u64 = 0

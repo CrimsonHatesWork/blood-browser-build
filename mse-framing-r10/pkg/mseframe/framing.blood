@@ -15,6 +15,7 @@ pub struct Framer {
     priv fragment: bool = false
     priv failed: bool = false
 }
+pub fn Framer.new() -> Framer { Framer {} }
 priv fn Framer.bad(mut s: Framer) -> Option<Vec<Segment>> {
     s.failed = true
     s.buffer.clear()

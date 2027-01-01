@@ -7,7 +7,7 @@ the official Chromium CDM repository (BSD license); no proprietary binary
 is included, retrieved or distributed.
 
 Tests use a non-decrypting module under a distinct test key-system name.
-The probe negotiates ABI 10, handles initialization and timer callbacks, and
+The probe negotiates ABI 10, handles bounded allocation, initialization and timer callbacks, and
 fails closed on unimplemented host services. It does not issue licenses,
 open sessions, process protected content, spoof output protection or
 persist identifiers. No test fixture can pass as Widevine.

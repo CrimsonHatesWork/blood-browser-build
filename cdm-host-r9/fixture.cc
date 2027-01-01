@@ -8,6 +8,15 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
   explicit Fixture(cdm::Host_10* host) : host_(host) {}
   void Initialize(bool id, bool persistent, bool secure) override {
     if (id || persistent || secure) { host_->OnInitialized(false); return; }
+    auto* buffer = host_->Allocate(256);
+    if (!buffer) { host_->OnInitialized(false); return; }
+    buffer->SetSize(128);
+    const bool good = buffer->Capacity() >= 256 && buffer->Size() == 128 && buffer->Data();
+    buffer->Destroy();
+    auto* excess = host_->Allocate(9 * 1024 * 1024);
+    const bool oversized = excess != nullptr;
+    if (oversized) { excess->Destroy(); }
+    if (!good || oversized) { host_->OnInitialized(false); return; }
     host_->SetTimer(5, this);
   }
   void TimerExpired(void* context) override { host_->OnInitialized(context == this); }

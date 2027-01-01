@@ -10,6 +10,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -19,15 +20,47 @@ using Clock = std::chrono::steady_clock;
 // The probe must never report a capability that it has not verified. All
 // requests outside initialization fail the probe, rather than supplying fake
 // output protection, device identifiers or persistent state.
+class BoundedBuffer final : public cdm::Buffer {
+ public:
+  BoundedBuffer(uint32_t capacity, std::atomic<uint64_t>& used, std::atomic<bool>& invalid)
+      : bytes_(new uint8_t[capacity]{}), capacity_(capacity), used_(used), invalid_(invalid) {}
+  ~BoundedBuffer() override { used_.fetch_sub(capacity_); }
+  void Destroy() override { delete this; }
+  uint32_t Capacity() const override { return capacity_; }
+  uint8_t* Data() override { return bytes_.get(); }
+  void SetSize(uint32_t size) override {
+    if (size > capacity_) { invalid_ = true; return; }
+    size_ = size;
+  }
+  uint32_t Size() const override { return size_; }
+ private:
+  std::unique_ptr<uint8_t[]> bytes_;
+  uint32_t capacity_;
+  uint32_t size_ = 0;
+  std::atomic<uint64_t>& used_;
+  std::atomic<bool>& invalid_;
+};
+
 class Host final : public cdm::Host_10 {
  public:
   std::atomic<int> result{0};
   std::atomic<bool> unexpected{false};
+  std::atomic<uint64_t> allocated{0};
   struct Timer { Clock::time_point due; void* context; };
   std::mutex lock;
   std::vector<Timer> timers;
 
-  cdm::Buffer* Allocate(uint32_t) override { unexpected = true; return nullptr; }
+  cdm::Buffer* Allocate(uint32_t capacity) override {
+    constexpr uint64_t one = 1 * 1024 * 1024;
+    constexpr uint64_t total = 8 * one;
+    if (!capacity || capacity > one) return nullptr;
+    auto used = allocated.load();
+    do {
+      if (used > total - capacity) return nullptr;
+    } while (!allocated.compare_exchange_weak(used, used + capacity));
+    try { return new BoundedBuffer(capacity, allocated, unexpected); }
+    catch (const std::bad_alloc&) { allocated.fetch_sub(capacity); return nullptr; }
+  }
   void SetTimer(int64_t delay, void* context) override {
     std::lock_guard<std::mutex> guard(lock);
     if (delay < 0 || delay > 5000 || timers.size() >= 64) {
@@ -126,7 +159,7 @@ int main(int argc, char** argv) {
   }
   instance->Destroy();
   deinit();
-  if (host.unexpected || host.result != 1) return fail("initialization failed or requested unsupported host service");
+  if (host.unexpected || host.result != 1 || host.allocated != 0) return fail("initialization failed or requested unsupported host service");
   std::cout << "{\"initialized\":true,\"fixture\":" << (fixture ? "true" : "false")
             << ",\"abi\":10,\"playbackVerified\":false,\"widevineVerified\":false}\n";
 }
