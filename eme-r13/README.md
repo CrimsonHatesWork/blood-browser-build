@@ -20,3 +20,10 @@ The R13 extension links this coordinator as a Rust static library into the C++
 ABI fixture host. It passes actual fixture callback identifiers and message
 bytes across a narrow C ABI; Rust verifies the lifecycle in parallel with
 the host's own checks. Real vendor modules are refused by this linked host.
+
+R15 separates callbacks from Rust delivery: C++ copies bounded opaque
+events into a queue under the callback lock, and the owning host thread
+drains them after returning from the CDM. The queue rejects oversized or
+null data ranges, excess total bytes and excessive event counts. The
+linked adapter remains fixture-only; the real vendor module is still
+used solely by the initialization probe and supported reference host.

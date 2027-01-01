@@ -18,6 +18,7 @@
 
 using Clock = std::chrono::steady_clock;
 #ifdef R13_COORDINATOR
+#include "event_queue.hh"
 extern "C" {
   void* r13_fixture_create();
   bool r13_fixture_issue(void*,uint32_t,uint32_t,const uint8_t*,uint32_t);
@@ -64,12 +65,30 @@ class Host final : public cdm::Host_10 {
   bool session_test = false;
 #ifdef R13_COORDINATOR
   void* coordinator = nullptr;
+  CdmEventQueue queue;
   ~Host() { r13_fixture_destroy(coordinator); }
+  // Called with event_lock held by the CDM callback. Do not call Rust or
+  // re-enter the CDM on this stack. Queue copies of bounded opaque data.
   void forward(uint32_t code,uint32_t promise,const char* id=nullptr,uint32_t id_len=0,
       const char* data=nullptr,uint32_t data_len=0) {
-    if (!coordinator || !r13_fixture_event(coordinator,code,promise,
-        reinterpret_cast<const uint8_t*>(id),id_len,reinterpret_cast<const uint8_t*>(data),data_len))
-      unsupported("Rust fixture coordinator rejected event");
+    if (!coordinator || !queue.push(code,promise,id,id_len,data,data_len))
+      unsupported("CDM event queue rejected callback");
+  }
+  // Called on the owning host thread after CDM entry points return.
+  void drain_events() {
+    std::deque<CdmEvent> events;
+    {
+      std::lock_guard<std::mutex> guard(event_lock);
+      events = queue.take();
+    }
+    for (const auto& event : events) {
+      if (!coordinator || !r13_fixture_event(coordinator,event.code,event.promise,
+          event.peer.data(),static_cast<uint32_t>(event.peer.size()),
+          event.payload.data(),static_cast<uint32_t>(event.payload.size()))) {
+        unsupported("Rust fixture coordinator rejected event");
+        return;
+      }
+    }
   }
 #endif
   std::mutex event_lock;
@@ -173,9 +192,21 @@ class Host final : public cdm::Host_10 {
   bool await_stage(cdm::ContentDecryptionModule_10& instance, unsigned expected) {
     const auto end = Clock::now() + std::chrono::seconds(2);
     while (!unexpected && Clock::now() < end) {
+#ifdef R13_COORDINATOR
+      drain_events();
+      if (unexpected) return false;
+#endif
       {
         std::lock_guard<std::mutex> guard(event_lock);
-        if (stage == expected) return true;
+        if (stage == expected) {
+#ifdef R13_COORDINATOR
+          // A callback may have arrived after drain_events() acquired and
+          // released its lock. Drain once more below before returning.
+          if (queue.empty()) return true;
+#else
+          return true;
+#endif
+        }
         if (stage > expected) return false;
       }
       tick(instance);
