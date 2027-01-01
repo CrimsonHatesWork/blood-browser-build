@@ -13,7 +13,7 @@ priv fn native_media_object(rt: js.Runtime) -> js.Value {
 }
 pub fn native_media_enable(mut rt: js.Runtime) -> bool {
     if rt.host.doc.url != "about:blank" || rt.host.html_api.native_media_probe != 0 || rt.serial == 0 { return false }
-    let obj = rt.new_object_with(js.NULL, js.CLASS_OBJECT, 9)
+    let obj = rt.new_object_with(js.NULL, js.CLASS_OBJECT, 10)
     let root = rt.root(obj)
     rt.host.html_api.native_media_probe = (root.heap.to_u64() << 32) | root.ix.to_u64()
     let opens = rt.host.view.scripts.opens.to_u64()
@@ -21,6 +21,7 @@ pub fn native_media_enable(mut rt: js.Runtime) -> bool {
     rt.set_hidden(obj,1,js.Value.uint(NO_SLOT.to_u64()))
     for i in 2u32..8u32 { rt.set_hidden(obj,i,js.Value.int(0)) }
     rt.set_hidden(obj,8,js.UNDEFINED)
+    nm_set(mut rt,obj,9,0)
     true
 }
 priv fn nm_get(rt: js.Runtime, obj: js.Value, slot: u32) -> u64 {
@@ -76,6 +77,7 @@ priv fn native_media_reset(mut rt: js.Runtime, ix: u32) {
     nm_set(mut rt,obj,4,0)
     nm_set(mut rt,obj,5,0)
     nm_set(mut rt,obj,7,0)
+    nm_set(mut rt,obj,9,0)
 }
 pub struct NativeMediaRequest {
     pub generation: u64

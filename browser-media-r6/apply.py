@@ -1,5 +1,5 @@
 """Apply the opt-in native PCM bridge to the pinned upstream source tree."""
-import pathlib, sys
+import pathlib, sys, subprocess
 root=pathlib.Path(sys.argv[1])
 here=pathlib.Path(__file__).resolve().parent
 web=root/'pkg/engine/web'
@@ -68,4 +68,33 @@ edit(app/'cdp_commands.blood',[
             }
             "Blood.getJitStats" => {''')
 ])
-print('Applied R6 experimental native media bridge')
+# R18: add the actual standard MediaEncryptedEvent IDL and generate its bindings.
+with (root/'tools/idl/events.idl').open('a') as out:
+    out.write("""\n[Exposed=Window]\ninterface MediaEncryptedEvent : Event {\n  constructor(DOMString type, optional MediaEncryptedEventInit eventInitDict = {});\n  readonly attribute DOMString initDataType;\n  readonly attribute ArrayBuffer? initData;\n};\ndictionary MediaEncryptedEventInit : EventInit {\n  DOMString initDataType = \"\";\n  ArrayBuffer? initData = null;\n};\n""")
+(web/'eme_event.blood').write_text((here/'eme_event.blood').read_text())
+subprocess.run([sys.executable, str(root/'tools/idl/gen.py')],check=True)
+edit(app/'cdp_commands.blood',[
+    ('            "Blood.getJitStats" => {',"""            "Blood.emeTake" => {
+                if c.home != 0 { fail cdp_params("Native EME requires top frame") }
+                let .Some(heap) = p.open_heap(c.frames[c.home].doc) else { fail cdp_params("No EME heap") }
+                let result = web.native_eme_take(mut p.runtimes[heap.ix])
+                p.close_heap(heap)
+                if result is .Some(r) {
+                    let data = r.data.clone()
+                    .Some("{\\\"generation\\\":${r.generation},\\\"data\\\":${q(data)}}")
+                } else { .Some("{}") }
+            }
+            "Blood.emeInit" => {
+                if c.home != 0 { fail cdp_params("Native EME requires top frame") }
+                let g = j_num(v, "generation", -1.0)
+                if !g.is_finite() || g < 1.0 || g > 9007199254740991.0 || g.floor() != g { fail cdp_params("Invalid generation") }
+                let data = j_str(v,"data")
+                let .Some(heap) = p.open_heap(c.frames[c.home].doc) else { fail cdp_params("No EME heap") }
+                let ok = web.native_eme_init(mut p.runtimes[heap.ix],g.to_u64(),data)
+                p.close_heap(heap)
+                if !ok { fail cdp_params("Stale or invalid EME initialization data") }
+                .Some("{}")
+            }
+            "Blood.getJitStats" => {""")
+])
+print('Applied R18 native encrypted event and R14 PCM bridge')

@@ -1,0 +1,42 @@
+/// Standard event type. No key system is advertised by this event alone.
+namespace web
+
+pub fn MediaEncryptedEvent_new(mut rt: js.Runtime, name: str, init: MediaEncryptedEventInit) -> Handle {
+    let h = new_event(mut rt, CLS_MEDIA_ENCRYPTED_EVENT, name, init.base)
+    let o = event_data(mut rt, h)
+    init.fill(mut rt, o)
+    h
+}
+pub fn MediaEncryptedEvent_init_data_type(mut rt: js.Runtime, this: Handle) -> js.Value {
+    field_or(mut rt, this, "initDataType", js.EMPTY_STRING)
+}
+pub fn MediaEncryptedEvent_init_data(mut rt: js.Runtime, this: Handle) -> js.Value {
+    field_or(mut rt, this, "initData", js.NULL)
+}
+
+/// Private opted-in blank document only. This forwards initialization data,
+/// not license material, media samples or capability claims.
+pub fn native_eme_take(mut rt: js.Runtime) -> Option<NativeMediaRequest> {
+    let obj = native_media_object(rt)
+    if !obj.is_object() || nm_get(rt,obj,9) != 0 { return .None }
+    let ix = nm_get(rt,obj,1).to_u32()
+    if !native_media_for(rt,ix).is_object() { return .None }
+    let url = rt.host.html_api.media[ix].url.clone()
+    if !url.starts_with("data:audio/mp4;base64,") || url.len() > 699_074 { return .None }
+    nm_set(mut rt,obj,9,1)
+    .Some(NativeMediaRequest { generation: nm_get(rt,obj,2), serial: nm_get(rt,obj,3), op: "encrypted-init", target: 0.0, data: base.own(url[22..]) })
+}
+pub fn native_eme_init(mut rt: js.Runtime, generation: u64, data: str) -> bool {
+    let obj = native_media_object(rt)
+    if !obj.is_object() || nm_get(rt,obj,9) != 1 || generation != nm_get(rt,obj,2) || data.len() > 87_384 { return false }
+    let ix = nm_get(rt,obj,1).to_u32()
+    if !native_media_for(rt,ix).is_object() { return false }
+    let bytes = std.enc.base64_decode_vec(data,.Standard) catch { _ => return false }
+    if bytes.len() < 32 || bytes.len() > 65_536 || bytes[4..8] != b"pssh" { return false }
+    let buffer = js.platform_buffer(mut rt, bytes) catch { _ => return false }
+    let h = MediaEncryptedEvent_new(mut rt,"encrypted",MediaEncryptedEventInit { init_data_type: "cenc", init_data: buffer })
+    let node = rt.host.html_api.media[ix].node
+    nm_set(mut rt,obj,9,2)
+    let _ = dispatch_event(mut rt,node_target(rt.host.doc,node),h,true)
+    true
+}

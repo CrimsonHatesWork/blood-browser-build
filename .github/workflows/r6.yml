@@ -135,7 +135,8 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/r6-venv"
           "$RUNNER_TEMP/r6-venv/bin/pip" install playwright==1.62.0
-          BLOOD_BROWSER="$RUNNER_TEMP/stage/bin/blood-browser" BLOOD_MEDIA_HOST="$GITHUB_WORKSPACE/media-lab-r3/media-lab" RUST_MEDIA_BRIDGE="$GITHUB_WORKSPACE/rust-blood-bridge/target/release/blood-media-bridge" "$RUNNER_TEMP/r6-venv/bin/python" browser-media-r6/test_native.py 2>&1 | tee "$GITHUB_WORKSPACE/logs/r6-native-test.log"
+          cargo build --offline --release --manifest-path eme-r13/Cargo.toml --example read_fixture_init
+          RUST_CENC_FIXTURE_READER="$GITHUB_WORKSPACE/eme-r13/target/release/examples/read_fixture_init" BLOOD_BROWSER="$RUNNER_TEMP/stage/bin/blood-browser" BLOOD_MEDIA_HOST="$GITHUB_WORKSPACE/media-lab-r3/media-lab" RUST_MEDIA_BRIDGE="$GITHUB_WORKSPACE/rust-blood-bridge/target/release/blood-media-bridge" "$RUNNER_TEMP/r6-venv/bin/python" browser-media-r6/test_native.py 2>&1 | tee "$GITHUB_WORKSPACE/logs/r6-native-test.log"
       - name: Upload compiled binaries
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

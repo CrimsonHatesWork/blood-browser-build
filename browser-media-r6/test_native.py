@@ -1,5 +1,5 @@
 """R6 tests native HTMLMediaElement; Python is only a trusted CI test driver."""
-import base64, io, json, os, pathlib, select, socket, subprocess, tempfile, time, urllib.request, wave
+import base64, io, json, os, pathlib, select, socket, struct, subprocess, tempfile, time, urllib.request, wave
 from playwright.sync_api import sync_playwright
 
 def wav():
@@ -83,7 +83,32 @@ def main():
                 assert page.evaluate('a.currentTime===5 && !a.seeking')
                 assert page.evaluate("['loadedmetadata','loadeddata','canplay','play','playing','pause','seeking','seeked'].every(e=>events.includes(e))")
                 print('PASS native play Promise remains pending until real Rust/Blood ack; pause, seek and events')
+                # Test the real event class independently of the CDM provider.
+                assert page.evaluate("""()=>{const e=new MediaEncryptedEvent('encrypted');return e instanceof Event && e.initData===null && e.initDataType==='' && !e.isTrusted}""")
+                # Fictional system ID and marker, not a protected stream or key.
+                def box(kind,body):return struct.pack('>I4s',len(body)+8,kind)+body
+                pssh=box(b'pssh',bytes(4)+bytes([0x75])*16+struct.pack('>I',4)+b'TEST')
+                mp4=box(b'ftyp',b'isom'+bytes(4)+b'isom')+box(b'moov',pssh)
+                encoded=base64.b64encode(mp4).decode()
+                page.evaluate("""src=>{window.encryptedEvents=[];a.addEventListener('encrypted',e=>encryptedEvents.push({typed:e instanceof MediaEncryptedEvent,kind:e.initDataType,bytes:Array.from(new Uint8Array(e.initData)),trusted:e.isTrusted}));a.src=src;a.load()}""",'data:audio/mp4;base64,'+encoded)
+                r=cdp.send('Blood.emeTake')
+                assert r['data']==encoded and cdp.send('Blood.emeTake')=={}
+                parsed=subprocess.check_output([os.environ['RUST_CENC_FIXTURE_READER']],input=base64.b64decode(r['data'],validate=True),timeout=5)
+                assert parsed==pssh
+                args={'generation':r['generation'],'data':base64.b64encode(parsed).decode()}
+                def reject(args):
+                    try:cdp.send('Blood.emeInit',args)
+                    except Exception:return
+                    raise AssertionError('Unexpected EME acknowledgment')
+                reject(dict(args,generation=r['generation']+1))
+                assert page.evaluate('encryptedEvents.length===0')
+                cdp.send('Blood.emeInit',args)
+                assert page.evaluate('encryptedEvents')==[{'typed':True,'kind':'cenc','bytes':list(pssh),'trusted':True}]
+                reject(args)
+                assert page.evaluate("typeof navigator.requestMediaKeySystemAccess==='undefined' || navigator.requestMediaKeySystemAccess('com.widevine.alpha',[{}]).then(()=>false,e=>e.name==='NotSupportedError')")
+                print('PASS native CENC initialization data reached standard MediaEncryptedEvent; unsupported CDM remains refused')
                 page.goto('data:text/html,other')
+                reject(args)
                 assert cdp.send('Blood.mediaTake')=={}
                 assert page.evaluate("new Audio().play().then(()=>false,e=>e.name==='NotSupportedError')")
                 print('PASS navigation disables native media bridge')
