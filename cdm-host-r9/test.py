@@ -10,10 +10,12 @@ def run(mode,path,ok,reason=None):
     assert v['initialized']==ok and not v['playbackVerified'],v
     if ok:
         assert v['fixture'] and not v['widevineVerified'] and v['abi']==10,v
+        assert v['sessionFixtureVerified'] == (mode == '--session-fixture'),v
     if reason:
         assert reason in v['reason'],v
     print(v)
 run('--abi-fixture',fixture,True)
+run('--session-fixture',fixture,True)
 run('--licensed-cdm',fixture,False,'rejected')
 run('--licensed-cdm',root/'missing.so',False,'regular file')
 run('--licensed-cdm',Path('/bin/true'),False,'loader rejected')

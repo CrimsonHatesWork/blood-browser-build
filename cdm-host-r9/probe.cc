@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Initialization only: no media/session requests, no keys or server traffic.
+// Initialization and synthetic ABI fixture lifecycle only. No real license requests or media.
 #include "content_decryption_module.h"
 #include <atomic>
 #include <chrono>
@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
@@ -50,6 +51,15 @@ class Host final : public cdm::Host_10 {
   std::atomic<unsigned> protection_replies{0};
   struct Timer { Clock::time_point due; void* context; };
   std::mutex lock;
+  // Only enabled by the non-decrypting test fixture mode.
+  bool session_test = false;
+  std::mutex event_lock;
+  std::string session;
+  unsigned stage = 0;
+  unsigned rejections = 0;
+  bool matching_session(const char* value, uint32_t size) const {
+    return value && size <= 256 && !session.empty() && std::string_view(value, size) == session;
+  }
   std::vector<Timer> timers;
 
   void unsupported(const char* operation) {
@@ -85,13 +95,82 @@ class Host final : public cdm::Host_10 {
     if (!result.compare_exchange_strong(pending, ok ? 1 : -1)) unsupported("duplicate initialization callback");
   }
   void OnResolveKeyStatusPromise(uint32_t, cdm::KeyStatus) override { unsupported("OnResolveKeyStatusPromise"); }
-  void OnResolveNewSessionPromise(uint32_t, const char*, uint32_t) override { unsupported("OnResolveNewSessionPromise"); }
-  void OnResolvePromise(uint32_t) override { unsupported("OnResolvePromise"); }
-  void OnRejectPromise(uint32_t, cdm::Exception, uint32_t, const char*, uint32_t) override { unsupported("OnRejectPromise"); }
-  void OnSessionMessage(const char*, uint32_t, cdm::MessageType, const char*, uint32_t) override { unsupported("OnSessionMessage"); }
-  void OnSessionKeysChange(const char*, uint32_t, bool, const cdm::KeyInformation*, uint32_t) override { unsupported("OnSessionKeysChange"); }
+  void OnResolveNewSessionPromise(uint32_t promise, const char* value, uint32_t size) override {
+    std::lock_guard<std::mutex> guard(event_lock);
+    if (!session_test || stage != 0 || promise != 1 || !value || !size || size > 256) {
+      unsupported("unexpected session promise"); return;
+    }
+    session.assign(value, size);
+    stage = 1;
+  }
+  void OnSessionMessage(const char* value, uint32_t size, cdm::MessageType kind, const char* data, uint32_t length) override {
+    std::lock_guard<std::mutex> guard(event_lock);
+    if (!session_test || stage != 1 || !matching_session(value,size) ||
+        kind != cdm::kLicenseRequest || !data || length != 4 || std::string_view(data,length) != "TEST") {
+      unsupported("unexpected fixture message"); return;
+    }
+    stage = 2;
+  }
+  void OnResolvePromise(uint32_t promise) override {
+    std::lock_guard<std::mutex> guard(event_lock);
+    if (!session_test) { unsupported("unexpected resolve promise"); return; }
+    if (promise == 2 && stage == 2) stage = 3;
+    else if (promise == 4 && stage == 4) stage = 5;
+    else unsupported("out of order promise");
+  }
+  void OnRejectPromise(uint32_t promise, cdm::Exception error, uint32_t, const char*, uint32_t) override {
+    std::lock_guard<std::mutex> guard(event_lock);
+    if (!session_test || promise != 3 || stage != 3 || error != cdm::kExceptionNotSupportedError) {
+      unsupported("unexpected reject promise"); return;
+    }
+    ++rejections;
+    stage = 4;
+  }
+  void OnSessionKeysChange(const char*, uint32_t, bool, const cdm::KeyInformation*, uint32_t) override {
+    // The synthetic session never creates usable or real keys.
+    unsupported("OnSessionKeysChange");
+  }
   void OnExpirationChange(const char*, uint32_t, cdm::Time) override { unsupported("OnExpirationChange"); }
-  void OnSessionClosed(const char*, uint32_t) override { unsupported("OnSessionClosed"); }
+  void OnSessionClosed(const char* value, uint32_t size) override {
+    std::lock_guard<std::mutex> guard(event_lock);
+    if (!session_test || stage != 5 || !matching_session(value,size)) {
+      unsupported("unexpected close event"); return;
+    }
+    stage = 6;
+    session.clear();
+  }
+  bool await_stage(cdm::ContentDecryptionModule_10& instance, unsigned expected) {
+    const auto end = Clock::now() + std::chrono::seconds(2);
+    while (!unexpected && Clock::now() < end) {
+      {
+        std::lock_guard<std::mutex> guard(event_lock);
+        if (stage == expected) return true;
+        if (stage > expected) return false;
+      }
+      tick(instance);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+  }
+  std::string session_id() {
+    std::lock_guard<std::mutex> guard(event_lock);
+    return session;
+  }
+  bool run_fixture_session(cdm::ContentDecryptionModule_10& instance) {
+    // A private, explicitly fictional key system. All bytes are test markers,
+    // never a real license, encrypted media, or cryptographic key.
+    const uint8_t marker[] = {'T','E','S','T'};
+    instance.CreateSessionAndGenerateRequest(1, cdm::kTemporary, cdm::kCenc, marker, sizeof(marker));
+    if (!await_stage(instance,2)) return false;
+    const auto id = session_id();
+    const auto length = static_cast<uint32_t>(id.size());
+    instance.UpdateSession(2,id.data(),length,marker,sizeof(marker));
+    if (!await_stage(instance,3)) return false;
+    instance.RemoveSession(3,id.data(),length);
+    if (!await_stage(instance,4)) return false;
+    instance.CloseSession(4,id.data(),length);
+    return await_stage(instance,6) && rejections == 1 && session_id().empty();
+  }
   void SendPlatformChallenge(const char*, uint32_t, const char*, uint32_t) override { unsupported("SendPlatformChallenge"); }
   void EnableOutputProtection(uint32_t) override { unsupported("EnableOutputProtection"); }
   void QueryOutputProtectionStatus() override {
@@ -148,7 +227,8 @@ int fail(const char* reason) {
 int main(int argc, char** argv) {
   if (argc != 3) return fail("expected mode and authorized CDM path");
   const std::string_view mode(argv[1]);
-  const bool fixture = mode == "--abi-fixture";
+  const bool session_test = mode == "--session-fixture";
+  const bool fixture = mode == "--abi-fixture" || session_test;
   if (!fixture && mode != "--licensed-cdm") return fail("unknown mode");
   std::error_code error;
   const auto path = std::filesystem::canonical(argv[2], error);
@@ -162,6 +242,7 @@ int main(int argc, char** argv) {
   if (!init || !deinit || !create || !version) return fail("required ABI symbols absent");
 
   Host host;
+  host.session_test = session_test;
   init();
   const std::string_view key_system = fixture ? "org.slipmat.abi-test" : "com.widevine.alpha";
   auto* instance = static_cast<cdm::ContentDecryptionModule_10*>(
@@ -180,9 +261,12 @@ int main(int argc, char** argv) {
     host.tick(*instance);
   if (host.protection_replies != host.protection_queries) host.unexpected = true;
   std::cerr << "CDM init callback state=" << host.result.load() << ", unsupported=" << host.unexpected.load() << ", outstanding buffer bytes=" << host.allocated.load() << '\n';
+  const bool session_ok = !session_test || (host.result == 1 && !host.unexpected && host.run_fixture_session(*instance));
   instance->Destroy();
   deinit();
   if (host.unexpected || host.result != 1 || host.allocated != 0) return fail("initialization failed or requested unsupported host service");
+  if (!session_ok) return fail("synthetic session lifecycle failed");
   std::cout << "{\"initialized\":true,\"fixture\":" << (fixture ? "true" : "false")
+            << ",\"sessionFixtureVerified\":" << (session_test ? "true" : "false")
             << ",\"abi\":10,\"outputProtectionVerified\":false,\"playbackVerified\":false,\"widevineVerified\":false}\n";
 }

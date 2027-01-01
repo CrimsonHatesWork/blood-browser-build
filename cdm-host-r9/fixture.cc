@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ABI fixture, intentionally cannot decrypt or open any media session.
+// Fictional ABI fixture; synthetic sessions only, never decrypts.
 #include "content_decryption_module.h"
 #include <string_view>
 
@@ -23,10 +23,24 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
   void TimerExpired(void* context) override { host_->OnInitialized(context == this && protection_failure_); }
   void GetStatusForPolicy(uint32_t id, const cdm::Policy&) override { reject(id); }
   void SetServerCertificate(uint32_t id, const uint8_t*, uint32_t) override { reject(id); }
-  void CreateSessionAndGenerateRequest(uint32_t id, cdm::SessionType, cdm::InitDataType, const uint8_t*, uint32_t) override { reject(id); }
+  void CreateSessionAndGenerateRequest(uint32_t id, cdm::SessionType type, cdm::InitDataType init_type, const uint8_t* data, uint32_t length) override {
+    if (open_ || type != cdm::kTemporary || init_type != cdm::kCenc || !test_marker(data,length)) { reject(id); return; }
+    open_ = true;
+    host_->OnResolveNewSessionPromise(id,"fixture-session",15);
+    host_->OnSessionMessage("fixture-session",15,cdm::kLicenseRequest,"TEST",4);
+  }
   void LoadSession(uint32_t id, cdm::SessionType, const char*, uint32_t) override { reject(id); }
-  void UpdateSession(uint32_t id, const char*, uint32_t, const uint8_t*, uint32_t) override { reject(id); }
-  void CloseSession(uint32_t id, const char*, uint32_t) override { reject(id); }
+  void UpdateSession(uint32_t id, const char* value, uint32_t size, const uint8_t* data, uint32_t length) override {
+    if (!valid(value,size) || updated_ || !test_marker(data,length)) { reject(id); return; }
+    updated_ = true;
+    host_->OnResolvePromise(id);
+  }
+  void CloseSession(uint32_t id, const char* value, uint32_t size) override {
+    if (!valid(value,size) || !updated_) { reject(id); return; }
+    open_ = false;
+    host_->OnResolvePromise(id);
+    host_->OnSessionClosed("fixture-session",15);
+  }
   void RemoveSession(uint32_t id, const char*, uint32_t) override { reject(id); }
   cdm::Status Decrypt(const cdm::InputBuffer_2&, cdm::DecryptedBlock*) override { return cdm::kDecryptError; }
   cdm::Status InitializeAudioDecoder(const cdm::AudioDecoderConfig_2&) override { return cdm::kInitializationError; }
@@ -42,6 +56,14 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
  private:
   cdm::Host_10* host_;
   bool protection_failure_ = false;
+  bool open_ = false;
+  bool updated_ = false;
+  bool valid(const char* value, uint32_t size) const {
+    return open_ && value && std::string_view(value,size) == "fixture-session";
+  }
+  static bool test_marker(const uint8_t* data, uint32_t length) {
+    return data && length == 4 && std::string_view(reinterpret_cast<const char*>(data),length) == "TEST";
+  }
   void reject(uint32_t id) { host_->OnRejectPromise(id, cdm::kExceptionNotSupportedError, 0, nullptr, 0); }
 };
 
