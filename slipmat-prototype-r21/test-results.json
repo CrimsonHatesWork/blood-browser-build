@@ -1,0 +1,1 @@
+{"prototypePassed": true, "actualSlipmatDaemon": true, "synthetic": true, "appleMusicVerified": false, "widevineVerified": false, "processPss": [{"name": "slipmatd", "pssMiB": 10.92}, {"name": "blood-browser", "pssMiB": 12.27}, {"name": "exe", "pssMiB": 42.64}, {"name": "media-lab", "pssMiB": 2.55}], "sampledTotalPssMiB": 68.38, "fullProcessTreeSampled": true}
