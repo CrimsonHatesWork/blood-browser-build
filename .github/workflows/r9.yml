@@ -1,0 +1,32 @@
+name: Test R9 CDM host ABI
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/r9.yml'
+      - 'cdm-host-r9/**'
+permissions:
+  contents: read
+jobs:
+  abi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch pinned public Chromium CDM interface
+        run: |
+          set -euo pipefail
+          mkdir -p cdm-host-r9/include
+          for f in content_decryption_module.h content_decryption_module_export.h LICENSE; do
+            curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "https://chromium.googlesource.com/chromium/cdm/+/de15835e4369e8915bfb86744e158c847c96d936/$f?format=TEXT" | base64 -d > "cdm-host-r9/include/$f"
+          done
+      - name: Compile and test
+        working-directory: cdm-host-r9
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          c++ -std=c++20 -Wall -Wextra -Werror -Iinclude probe.cc -pthread -ldl -o out/cdm-probe
+          c++ -std=c++20 -Wall -Wextra -Werror -DCDM_IMPLEMENTATION -Iinclude -fPIC -shared fixture.cc -o out/libabi-fixture.so
+          python3 test.py out

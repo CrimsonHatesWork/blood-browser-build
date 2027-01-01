@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// ABI fixture, intentionally cannot decrypt or open any media session.
+#include "content_decryption_module.h"
+#include <string_view>
+
+class Fixture final : public cdm::ContentDecryptionModule_10 {
+ public:
+  explicit Fixture(cdm::Host_10* host) : host_(host) {}
+  void Initialize(bool id, bool persistent, bool secure) override {
+    if (id || persistent || secure) { host_->OnInitialized(false); return; }
+    host_->SetTimer(5, this);
+  }
+  void TimerExpired(void* context) override { host_->OnInitialized(context == this); }
+  void GetStatusForPolicy(uint32_t id, const cdm::Policy&) override { reject(id); }
+  void SetServerCertificate(uint32_t id, const uint8_t*, uint32_t) override { reject(id); }
+  void CreateSessionAndGenerateRequest(uint32_t id, cdm::SessionType, cdm::InitDataType, const uint8_t*, uint32_t) override { reject(id); }
+  void LoadSession(uint32_t id, cdm::SessionType, const char*, uint32_t) override { reject(id); }
+  void UpdateSession(uint32_t id, const char*, uint32_t, const uint8_t*, uint32_t) override { reject(id); }
+  void CloseSession(uint32_t id, const char*, uint32_t) override { reject(id); }
+  void RemoveSession(uint32_t id, const char*, uint32_t) override { reject(id); }
+  cdm::Status Decrypt(const cdm::InputBuffer_2&, cdm::DecryptedBlock*) override { return cdm::kDecryptError; }
+  cdm::Status InitializeAudioDecoder(const cdm::AudioDecoderConfig_2&) override { return cdm::kInitializationError; }
+  cdm::Status InitializeVideoDecoder(const cdm::VideoDecoderConfig_2&) override { return cdm::kInitializationError; }
+  void DeinitializeDecoder(cdm::StreamType) override {}
+  void ResetDecoder(cdm::StreamType) override {}
+  cdm::Status DecryptAndDecodeFrame(const cdm::InputBuffer_2&, cdm::VideoFrame*) override { return cdm::kDecodeError; }
+  cdm::Status DecryptAndDecodeSamples(const cdm::InputBuffer_2&, cdm::AudioFrames*) override { return cdm::kDecodeError; }
+  void OnPlatformChallengeResponse(const cdm::PlatformChallengeResponse&) override {}
+  void OnQueryOutputProtectionStatus(cdm::QueryResult, uint32_t, uint32_t) override {}
+  void OnStorageId(uint32_t, const uint8_t*, uint32_t) override {}
+  void Destroy() override { delete this; }
+ private:
+  cdm::Host_10* host_;
+  void reject(uint32_t id) { host_->OnRejectPromise(id, cdm::kExceptionNotSupportedError, 0, nullptr, 0); }
+};
+
+extern "C" {
+void INITIALIZE_CDM_MODULE() {}
+void DeinitializeCdmModule() {}
+const char* GetCdmVersion() { return "fixture-1"; }
+void* CreateCdmInstance(int abi, const char* key, uint32_t size, GetCdmHostFunc get, void* user) {
+  if (abi != 10 || std::string_view(key, size) != "org.slipmat.abi-test") return nullptr;
+  auto* host = static_cast<cdm::Host_10*>(get(10, user));
+  return host ? new Fixture(host) : nullptr;
+}
+}

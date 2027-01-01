@@ -1,0 +1,23 @@
+# R9: CDM ABI initialization probe
+
+This is not a Widevine implementation. The C++ virtual ABI is defined by
+Chromium's public CDM interface, so even a Blood application needs a small
+native adapter or equivalent C++ ABI host. The pinned header is fetched from
+the official Chromium CDM repository (BSD license); no proprietary binary
+is included, retrieved or distributed.
+
+Tests use a non-decrypting module under a distinct test key-system name.
+The probe negotiates ABI 10, handles initialization and timer callbacks, and
+fails closed on unimplemented host services. It does not issue licenses,
+open sessions, process protected content, spoof output protection or
+persist identifiers. No test fixture can pass as Widevine.
+
+An authorized vendor-supplied binary may be evaluated locally by its licensed
+operator with `cdm-probe --licensed-cdm /absolute/path/to/libwidevinecdm.so`.
+An initialization pass is not sufficient for successful licensed playback.
+Vendor access and redistribution terms must be satisfied independently:
+https://developers.google.com/widevine/access
+
+Next: establish approved CDM distribution; implement documented temporary
+session lifecycle and typed browser EME objects, MSE audio demux/buffering,
+and protected playback output according to the vendor's integration rules.

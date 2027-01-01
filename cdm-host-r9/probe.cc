@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Initialization only: no media/session requests, no keys or server traffic.
+#include "content_decryption_module.h"
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+using Clock = std::chrono::steady_clock;
+
+// The probe must never report a capability that it has not verified. All
+// requests outside initialization fail the probe, rather than supplying fake
+// output protection, device identifiers or persistent state.
+class Host final : public cdm::Host_10 {
+ public:
+  std::atomic<int> result{0};
+  std::atomic<bool> unexpected{false};
+  struct Timer { Clock::time_point due; void* context; };
+  std::mutex lock;
+  std::vector<Timer> timers;
+
+  cdm::Buffer* Allocate(uint32_t) override { unexpected = true; return nullptr; }
+  void SetTimer(int64_t delay, void* context) override {
+    std::lock_guard<std::mutex> guard(lock);
+    if (delay < 0 || delay > 5000 || timers.size() >= 64) {
+      unexpected = true;
+      return;
+    }
+    timers.push_back({Clock::now() + std::chrono::milliseconds(delay), context});
+  }
+  cdm::Time GetCurrentWallTime() override {
+    return std::chrono::duration<double>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+  }
+  void OnInitialized(bool ok) override {
+    int pending = 0;
+    if (!result.compare_exchange_strong(pending, ok ? 1 : -1)) unexpected = true;
+  }
+  void OnResolveKeyStatusPromise(uint32_t, cdm::KeyStatus) override { unexpected = true; }
+  void OnResolveNewSessionPromise(uint32_t, const char*, uint32_t) override { unexpected = true; }
+  void OnResolvePromise(uint32_t) override { unexpected = true; }
+  void OnRejectPromise(uint32_t, cdm::Exception, uint32_t, const char*, uint32_t) override { unexpected = true; }
+  void OnSessionMessage(const char*, uint32_t, cdm::MessageType, const char*, uint32_t) override { unexpected = true; }
+  void OnSessionKeysChange(const char*, uint32_t, bool, const cdm::KeyInformation*, uint32_t) override { unexpected = true; }
+  void OnExpirationChange(const char*, uint32_t, cdm::Time) override { unexpected = true; }
+  void OnSessionClosed(const char*, uint32_t) override { unexpected = true; }
+  void SendPlatformChallenge(const char*, uint32_t, const char*, uint32_t) override { unexpected = true; }
+  void EnableOutputProtection(uint32_t) override { unexpected = true; }
+  void QueryOutputProtectionStatus() override { unexpected = true; }
+  void OnDeferredInitializationDone(cdm::StreamType, cdm::Status) override { unexpected = true; }
+  cdm::FileIO* CreateFileIO(cdm::FileIOClient*) override { unexpected = true; return nullptr; }
+  void RequestStorageId(uint32_t) override { unexpected = true; }
+
+  static void* get(int version, void* opaque) {
+    return version == cdm::Host_10::kVersion
+        ? static_cast<cdm::Host_10*>(static_cast<Host*>(opaque)) : nullptr;
+  }
+
+  void tick(cdm::ContentDecryptionModule_10& instance) {
+    std::vector<void*> ready;
+    {
+      std::lock_guard<std::mutex> guard(lock);
+      const auto now = Clock::now();
+      for (auto it = timers.begin(); it != timers.end();) {
+        if (it->due <= now) { ready.push_back(it->context); it = timers.erase(it); }
+        else ++it;
+      }
+    }
+    for (void* context : ready) instance.TimerExpired(context);
+  }
+};
+
+struct Library {
+  void* handle;
+  explicit Library(const std::filesystem::path& path)
+      : handle(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)) {}
+  ~Library() { if (handle) dlclose(handle); }
+  Library(const Library&) = delete;
+  Library& operator=(const Library&) = delete;
+  template<class T> T symbol(const char* name) {
+    return reinterpret_cast<T>(dlsym(handle, name));
+  }
+};
+
+int fail(const char* reason) {
+  std::cout << "{\"initialized\":false,\"playbackVerified\":false,\"reason\":\"" << reason << "\"}\n";
+  return 1;
+}
+
+int main(int argc, char** argv) {
+  if (argc != 3) return fail("expected mode and authorized CDM path");
+  const std::string_view mode(argv[1]);
+  const bool fixture = mode == "--abi-fixture";
+  if (!fixture && mode != "--licensed-cdm") return fail("unknown mode");
+  std::error_code error;
+  const auto path = std::filesystem::canonical(argv[2], error);
+  if (error || !std::filesystem::is_regular_file(path, error)) return fail("CDM is not a regular file");
+  Library library(path);
+  if (!library.handle) return fail("loader rejected CDM");
+  const auto init = library.symbol<decltype(&INITIALIZE_CDM_MODULE)>("InitializeCdmModule_4");
+  const auto deinit = library.symbol<decltype(&DeinitializeCdmModule)>("DeinitializeCdmModule");
+  const auto create = library.symbol<decltype(&CreateCdmInstance)>("CreateCdmInstance");
+  const auto version = library.symbol<decltype(&GetCdmVersion)>("GetCdmVersion");
+  if (!init || !deinit || !create || !version) return fail("required ABI symbols absent");
+
+  Host host;
+  init();
+  const std::string_view key_system = fixture ? "org.slipmat.abi-test" : "com.widevine.alpha";
+  auto* instance = static_cast<cdm::ContentDecryptionModule_10*>(
+      create(cdm::ContentDecryptionModule_10::kVersion, key_system.data(),
+             static_cast<uint32_t>(key_system.size()), &Host::get, &host));
+  if (!instance) { deinit(); return fail("CDM rejected interface or key system"); }
+  instance->Initialize(false, false, false);
+  const auto deadline = Clock::now() + std::chrono::seconds(5);
+  while (!host.result && !host.unexpected && Clock::now() < deadline) {
+    host.tick(*instance);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  instance->Destroy();
+  deinit();
+  if (host.unexpected || host.result != 1) return fail("initialization failed or requested unsupported host service");
+  std::cout << "{\"initialized\":true,\"fixture\":" << (fixture ? "true" : "false")
+            << ",\"abi\":10,\"playbackVerified\":false,\"widevineVerified\":false}\n";
+}
