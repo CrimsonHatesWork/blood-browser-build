@@ -6,13 +6,14 @@ pub struct Fixture {
     session: u64,
     pending: Option<(u32, Ticket)>,
     delivered: usize,
+    rejected: usize,
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn r13_fixture_create() -> *mut Fixture {
     let Ok(mut state) = Coordinator::fixture(1,true,FIXTURE_SYSTEM,true) else { return std::ptr::null_mut(); };
     let Ok(session) = state.create_session() else { return std::ptr::null_mut(); };
-    Box::into_raw(Box::new(Fixture{state,session,pending:None,delivered:0}))
+    Box::into_raw(Box::new(Fixture{state,session,pending:None,delivered:0,rejected:0}))
 }
 
 // Safety: the host owns a live, uniquely borrowed handle, and the byte range
@@ -59,7 +60,7 @@ pub unsafe extern "C" fn r13_fixture_event(h:*mut Fixture, code:u32, promise:u32
     let Ok(out)=f.state.apply(event) else{return false;};
     for delivered in out {
         match delivered {
-            Delivery::Settled{..} => f.pending=None,
+            Delivery::Settled{ok,..} => { f.pending=None; if !ok { f.rejected+=1; } },
             Delivery::Message{data,..} => {
                 // Verify bytes arrived unchanged from the actual test CDM.
                 if data!=b"TEST" {return false;}
@@ -76,7 +77,7 @@ pub unsafe extern "C" fn r13_fixture_event(h:*mut Fixture, code:u32, promise:u32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn r13_fixture_completed(h:*mut Fixture) -> bool {
     let Some(f)=(unsafe{h.as_ref()}) else{return false;};
-    f.state.phase(f.session)==Some(Phase::Closed)&&f.pending.is_none()&&f.delivered==1
+    f.state.phase(f.session)==Some(Phase::Closed)&&f.pending.is_none()&&f.delivered==1&&f.rejected==1
 }
 
 /// # Safety

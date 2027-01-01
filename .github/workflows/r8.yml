@@ -31,10 +31,9 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo build --release
       - name: Verify end-to-end on R6 artifact
-        if: ${{ github.event_name != 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id || inputs.r6_run }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.r6_run || '53160064662' }}
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]

@@ -172,6 +172,9 @@ class Host final : public cdm::Host_10 {
     }
     ++rejections;
     stage = 4;
+#ifdef R13_COORDINATOR
+    forward(4,promise);
+#endif
   }
   void OnSessionKeysChange(const char*, uint32_t, bool, const cdm::KeyInformation*, uint32_t) override {
     // The synthetic session never creates usable or real keys.
@@ -235,7 +238,12 @@ class Host final : public cdm::Host_10 {
 #endif
     instance.UpdateSession(2,id.data(),length,marker,sizeof(marker));
     if (!await_stage(instance,3)) return false;
-    instance.RemoveSession(3,id.data(),length);
+    // A second update must reject; unlike removing a temporary session,
+    // this also exercises the coordinator's supported operation state machine.
+#ifdef R13_COORDINATOR
+    if (!r13_fixture_issue(coordinator,2,3,marker,sizeof(marker))) return false;
+#endif
+    instance.UpdateSession(3,id.data(),length,marker,sizeof(marker));
     if (!await_stage(instance,4)) return false;
 #ifdef R13_COORDINATOR
     if (!r13_fixture_issue(coordinator,3,4,nullptr,0)) return false;

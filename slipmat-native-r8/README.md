@@ -9,3 +9,7 @@ play promises resolve, and handles load, play, pause and seek.
 This harness is not an Apple Music player. The media request adapter is intentionally
 restricted to exact generated fixture bytes. DRM, network media, MSE, and actual
 MusicKit compatibility remain independently required.
+
+R16 adds an explicit fail-closed Widevine capability check. Push regressions
+use the known-good R14 browser artifact (run 53160064662); workflow_run
+and manual invocations continue testing their selected browser builds.

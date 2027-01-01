@@ -102,6 +102,17 @@ fn main() -> Result<()> {
     let attached = client.call("Target.attachToTarget", json!({"targetId":target,"flatten":true}), None)?;
     let page = attached["sessionId"].as_str().ok_or("missing session")?;
     client.call("Blood.mediaEnable", json!({}), Some(page))?;
+    // Until a supported native provider is integrated, never claim Widevine
+    // capability to web content merely because a native library initializes.
+    evaluate(&mut client,page,"window.emeState='pending';if(typeof navigator.requestMediaKeySystemAccess!=='function'){emeState='absent'}else{navigator.requestMediaKeySystemAccess('com.widevine.alpha',[{initDataTypes:['cenc'],audioCapabilities:[{contentType:'audio/mp4; codecs=\"mp4a.40.2\"'}],sessionTypes:['temporary']}]).then(()=>emeState='unexpected-access',e=>emeState=e.name)};true")?;
+    let deadline=Instant::now()+Duration::from_secs(2);
+    loop {
+        let state=evaluate(&mut client,page,"emeState")?;
+        if state=="NotSupportedError" || state=="absent" { break; }
+        require(state=="pending" && Instant::now()<deadline,"unapproved EME capability advertised")?;
+        thread::sleep(Duration::from_millis(20));
+    }
+    println!("PASS native browser does not advertise unsupported Widevine");
     let wav = silence();
     let encoded = STANDARD.encode(&wav);
     let src = format!("data:audio/wav;base64,{encoded}");

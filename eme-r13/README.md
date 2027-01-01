@@ -27,3 +27,6 @@ drains them after returning from the CDM. The queue rejects oversized or
 null data ranges, excess total bytes and excessive event counts. The
 linked adapter remains fixture-only; the real vendor module is still
 used solely by the initialization probe and supported reference host.
+
+R16 verifies an actual rejected duplicate update propagates from the ABI
+fixture into Rust before a later close succeeds. No usable keys are synthesized.
