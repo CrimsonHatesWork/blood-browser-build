@@ -10,12 +10,12 @@ def edit(path, replacements):
         if s.count(old)!=1: raise RuntimeError(f"{path}: expected exactly one match for {old[:70]!r}, got {s.count(old)}")
         s=s.replace(old,new,1)
     path.write_text(s)
-edit(web/'host.blood',[('pub struct View {','pub struct View {\n    pub native_media: NativeMediaBridge = NativeMediaBridge {}')])
+edit(web/'html_state.blood',[('pub struct HtmlState {','pub struct HtmlState {\n    pub native_media: NativeMediaBridge = NativeMediaBridge {}')])
 edit(web/'html_media.blood',[
-    ('if rt.host.html_api.media[i].duration.is_finite() { 1 } else { 0 }','if native_media_active(rt.host, i) && rt.host.view.native_media.state > 0 && rt.host.view.native_media.state < 5 { 4 } else if rt.host.html_api.media[i].duration.is_finite() { 1 } else { 0 }'),
-    ('pub fn HTMLMediaElement_seeking() -> bool { false }','pub fn HTMLMediaElement_seeking(mut rt: js.Runtime, this: base.NodeId) -> bool {\n    let i = media_ix(mut rt.host, this)\n    native_media_active(rt.host, i) && rt.host.view.native_media.op == "seek"\n}'),
-    ('pub fn HTMLMediaElement_ended() -> bool { false }','pub fn HTMLMediaElement_ended(mut rt: js.Runtime, this: base.NodeId) -> bool {\n    let i = media_ix(mut rt.host, this)\n    native_media_active(rt.host, i) && rt.host.view.native_media.state == 4\n}'),
-    ('pub fn HTMLMediaElement_paused() -> bool { true }','pub fn HTMLMediaElement_paused(mut rt: js.Runtime, this: base.NodeId) -> bool {\n    let i = media_ix(mut rt.host, this)\n    !native_media_active(rt.host, i) || rt.host.view.native_media.state != 2\n}'),
+    ('if rt.host.html_api.media[i].duration.is_finite() { 1 } else { 0 }','if native_media_active(rt.host, i) && rt.host.html_api.native_media.state > 0 && rt.host.html_api.native_media.state < 5 { 4 } else if rt.host.html_api.media[i].duration.is_finite() { 1 } else { 0 }'),
+    ('pub fn HTMLMediaElement_seeking() -> bool { false }','pub fn HTMLMediaElement_seeking(mut rt: js.Runtime, this: base.NodeId) -> bool {\n    let i = media_ix(mut rt.host, this)\n    native_media_active(rt.host, i) && rt.host.html_api.native_media.op == "seek"\n}'),
+    ('pub fn HTMLMediaElement_ended() -> bool { false }','pub fn HTMLMediaElement_ended(mut rt: js.Runtime, this: base.NodeId) -> bool {\n    let i = media_ix(mut rt.host, this)\n    native_media_active(rt.host, i) && rt.host.html_api.native_media.state == 4\n}'),
+    ('pub fn HTMLMediaElement_paused() -> bool { true }','pub fn HTMLMediaElement_paused(mut rt: js.Runtime, this: base.NodeId) -> bool {\n    let i = media_ix(mut rt.host, this)\n    !native_media_active(rt.host, i) || rt.host.html_api.native_media.state != 2\n}'),
     ('pub fn HTMLMediaElement_pause() {}','pub fn HTMLMediaElement_pause(mut rt: js.Runtime, this: base.NodeId) {\n    let i = media_ix(mut rt.host, this)\n    native_media_pause(mut rt, i)\n}'),
     ('pub fn HTMLMediaElement_play(mut rt: js.Runtime) -> js.Value fails { js.Throw } { fail html_error(mut rt, "NotSupportedError") }','pub fn HTMLMediaElement_play(mut rt: js.Runtime, this: base.NodeId) -> js.Value fails { js.Throw } {\n    let i = media_ix(mut rt.host, this)\n    native_media_play(mut rt, i)?\n}'),
     ('    HTMLMediaElement_set_current_time(mut rt, this, 0.0)\n    media_request(mut rt.host, this)','    let i = media_ix(mut rt.host, this)\n    native_media_reset(mut rt, i)\n    rt.host.html_api.media[i].time = 0.0\n    media_request(mut rt.host, this)'),
