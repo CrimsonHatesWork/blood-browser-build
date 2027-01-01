@@ -10,12 +10,15 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-struct Session {
+pub(crate) struct Session {
     pipe: BloodPipe,
     id: u64,
 }
 impl Session {
-    fn call(&mut self, method: &str, params: Value, session: Option<&str>) -> io::Result<Value> {
+    pub(crate) fn new(executable: &Path) -> io::Result<Self> {
+        Ok(Self { pipe: BloodPipe::spawn(executable)?, id: 0 })
+    }
+    pub(crate) fn call(&mut self, method: &str, params: Value, session: Option<&str>) -> io::Result<Value> {
         self.id += 1;
         let mut request = json!({"id": self.id, "method": method, "params": params});
         if let Some(session) = session {
@@ -42,7 +45,7 @@ impl Session {
 
 /// Inspect only an isolated blank page. Never load Apple Music or copy profiles.
 pub fn probe(executable: &Path) -> io::Result<Value> {
-    let mut client = Session { pipe: BloodPipe::spawn(executable)?, id: 0 };
+    let mut client = Session::new(executable)?;
     let pid = client.pipe.pid();
     let version = client.call("Browser.getVersion", json!({}), None)?;
     let target = client.call("Target.createTarget", json!({"url":"about:blank"}), None)?;
