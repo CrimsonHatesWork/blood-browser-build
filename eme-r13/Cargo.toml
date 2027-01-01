@@ -6,3 +6,4 @@ license = "GPL-3.0-or-later"
 description = "Bounded temporary EME session coordinator; fixture-only"
 [lib]
 path = "src/lib.rs"
+crate-type = ["rlib", "staticlib"]

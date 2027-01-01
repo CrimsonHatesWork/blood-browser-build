@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/eme-r13.yml'
       - 'eme-r13/**'
+      - 'cdm-host-r9/**'
 permissions:
   contents: read
 jobs:
@@ -20,3 +21,16 @@ jobs:
         run: |
           cargo test --offline
           cargo clippy --offline --all-targets -- -D warnings
+
+      - name: Connect actual CDM ABI fixture callbacks to Rust
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cdm-headers" "$RUNNER_TEMP/fixture"
+          for f in content_decryption_module.h content_decryption_module_export.h; do
+            curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "https://chromium.googlesource.com/chromium/cdm/+/de15835e4369e8915bfb86744e158c847c96d936/$f?format=TEXT" | base64 -d > "$RUNNER_TEMP/cdm-headers/$f"
+          done
+          cargo build --offline --release --manifest-path eme-r13/Cargo.toml
+          clang++ -std=c++20 -Wall -Wextra -Werror -DR13_COORDINATOR -I"$RUNNER_TEMP/cdm-headers" cdm-host-r9/probe.cc eme-r13/target/release/libblood_eme_coordinator.a -pthread -ldl -lm -o "$RUNNER_TEMP/fixture/host"
+          clang++ -std=c++20 -Wall -Wextra -Werror -DCDM_IMPLEMENTATION -I"$RUNNER_TEMP/cdm-headers" -fPIC -shared cdm-host-r9/fixture.cc -o "$RUNNER_TEMP/fixture/test.so"
+          "$RUNNER_TEMP/fixture/host" --session-fixture "$RUNNER_TEMP/fixture/test.so"
+          echo "PASS C++ CDM fixture callbacks delivered to native Rust coordinator"

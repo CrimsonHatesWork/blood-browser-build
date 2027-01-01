@@ -17,6 +17,15 @@
 #include <vector>
 
 using Clock = std::chrono::steady_clock;
+#ifdef R13_COORDINATOR
+extern "C" {
+  void* r13_fixture_create();
+  bool r13_fixture_issue(void*,uint32_t,uint32_t,const uint8_t*,uint32_t);
+  bool r13_fixture_event(void*,uint32_t,uint32_t,const uint8_t*,uint32_t,const uint8_t*,uint32_t);
+  bool r13_fixture_completed(void*);
+  void r13_fixture_destroy(void*);
+}
+#endif
 
 // The probe must never report a capability that it has not verified. All
 // requests outside initialization fail the probe, rather than supplying fake
@@ -53,6 +62,16 @@ class Host final : public cdm::Host_10 {
   std::mutex lock;
   // Only enabled by the non-decrypting test fixture mode.
   bool session_test = false;
+#ifdef R13_COORDINATOR
+  void* coordinator = nullptr;
+  ~Host() { r13_fixture_destroy(coordinator); }
+  void forward(uint32_t code,uint32_t promise,const char* id=nullptr,uint32_t id_len=0,
+      const char* data=nullptr,uint32_t data_len=0) {
+    if (!coordinator || !r13_fixture_event(coordinator,code,promise,
+        reinterpret_cast<const uint8_t*>(id),id_len,reinterpret_cast<const uint8_t*>(data),data_len))
+      unsupported("Rust fixture coordinator rejected event");
+  }
+#endif
   std::mutex event_lock;
   std::string session;
   unsigned stage = 0;
@@ -102,6 +121,9 @@ class Host final : public cdm::Host_10 {
     }
     session.assign(value, size);
     stage = 1;
+#ifdef R13_COORDINATOR
+    forward(1,promise,value,size);
+#endif
   }
   void OnSessionMessage(const char* value, uint32_t size, cdm::MessageType kind, const char* data, uint32_t length) override {
     std::lock_guard<std::mutex> guard(event_lock);
@@ -110,13 +132,19 @@ class Host final : public cdm::Host_10 {
       unsupported("unexpected fixture message"); return;
     }
     stage = 2;
+#ifdef R13_COORDINATOR
+    forward(2,0,value,size,data,length);
+#endif
   }
   void OnResolvePromise(uint32_t promise) override {
     std::lock_guard<std::mutex> guard(event_lock);
     if (!session_test) { unsupported("unexpected resolve promise"); return; }
     if (promise == 2 && stage == 2) stage = 3;
     else if (promise == 4 && stage == 4) stage = 5;
-    else unsupported("out of order promise");
+    else { unsupported("out of order promise"); return; }
+#ifdef R13_COORDINATOR
+    forward(3,promise);
+#endif
   }
   void OnRejectPromise(uint32_t promise, cdm::Exception error, uint32_t, const char*, uint32_t) override {
     std::lock_guard<std::mutex> guard(event_lock);
@@ -137,6 +165,9 @@ class Host final : public cdm::Host_10 {
       unsupported("unexpected close event"); return;
     }
     stage = 6;
+#ifdef R13_COORDINATOR
+    forward(5,0,value,size);
+#endif
     session.clear();
   }
   bool await_stage(cdm::ContentDecryptionModule_10& instance, unsigned expected) {
@@ -160,16 +191,31 @@ class Host final : public cdm::Host_10 {
     // A private, explicitly fictional key system. All bytes are test markers,
     // never a real license, encrypted media, or cryptographic key.
     const uint8_t marker[] = {'T','E','S','T'};
+#ifdef R13_COORDINATOR
+    coordinator = r13_fixture_create();
+    if (!coordinator || !r13_fixture_issue(coordinator,1,1,marker,sizeof(marker))) return false;
+#endif
     instance.CreateSessionAndGenerateRequest(1, cdm::kTemporary, cdm::kCenc, marker, sizeof(marker));
     if (!await_stage(instance,2)) return false;
     const auto id = session_id();
     const auto length = static_cast<uint32_t>(id.size());
+#ifdef R13_COORDINATOR
+    if (!r13_fixture_issue(coordinator,2,2,marker,sizeof(marker))) return false;
+#endif
     instance.UpdateSession(2,id.data(),length,marker,sizeof(marker));
     if (!await_stage(instance,3)) return false;
     instance.RemoveSession(3,id.data(),length);
     if (!await_stage(instance,4)) return false;
+#ifdef R13_COORDINATOR
+    if (!r13_fixture_issue(coordinator,3,4,nullptr,0)) return false;
+#endif
     instance.CloseSession(4,id.data(),length);
-    return await_stage(instance,6) && rejections == 1 && session_id().empty();
+    const bool ok = await_stage(instance,6) && rejections == 1 && session_id().empty();
+#ifdef R13_COORDINATOR
+    return ok && r13_fixture_completed(coordinator);
+#else
+    return ok;
+#endif
   }
   void SendPlatformChallenge(const char*, uint32_t, const char*, uint32_t) override { unsupported("SendPlatformChallenge"); }
   void EnableOutputProtection(uint32_t) override { unsupported("EnableOutputProtection"); }
@@ -230,6 +276,9 @@ int main(int argc, char** argv) {
   const bool session_test = mode == "--session-fixture";
   const bool fixture = mode == "--abi-fixture" || session_test;
   if (!fixture && mode != "--licensed-cdm") return fail("unknown mode");
+#ifdef R13_COORDINATOR
+  if (!session_test) return fail("Rust adapter is fixture-only");
+#endif
   std::error_code error;
   const auto path = std::filesystem::canonical(argv[2], error);
   if (error || !std::filesystem::is_regular_file(path, error)) return fail("CDM is not a regular file");

@@ -52,7 +52,7 @@ async function run() {
   // Standard EME request generation on an invented key ID. No license server
   // is contacted, and no opaque message bytes or session IDs leave the page.
   const sessionResult = await timeout(win.webContents.executeJavaScript(`(async()=>{
-    const out={requestGenerated:false,temporaryClosed:false,messageReceived:false,licenseSent:false,playbackVerified:false};
+    const out={requestGenerated:false,temporaryClosed:false,messageReceived:false,licenseSent:false,playbackVerified:false,stage:"access"};
     let session;
     try {
       const access=await navigator.requestMediaKeySystemAccess('com.widevine.alpha',[{
@@ -60,7 +60,9 @@ async function run() {
         distinctiveIdentifier:'not-allowed', persistentState:'not-allowed',
         audioCapabilities:[{contentType:'audio/mp4; codecs="mp4a.40.2"'}]
       }]);
+      out.stage="createMediaKeys";
       const keys=await access.createMediaKeys();
+      out.stage="createSession";
       session=keys.createSession('temporary');
       // W3C Common SystemID PSSH v1, one arbitrary test KID, zero data.
       const pssh=Uint8Array.from([
@@ -69,6 +71,7 @@ async function run() {
         0,0,0,1,83,76,73,80,77,65,84,45,84,69,83,84,45,48,48,49,
         0,0,0,0
       ]);
+      out.stage="message-listener";
       let timer;
       const message=new Promise(resolve=>{
         session.addEventListener('message',event=>{
@@ -77,14 +80,19 @@ async function run() {
         },{once:true});
         timer=setTimeout(()=>resolve(false),5000);
       });
+      out.stage="generateRequest";
       await session.generateRequest('cenc',pssh);
       out.requestGenerated=!!session.sessionId;
+      out.stage="message";
       out.messageReceived=await message;
+      out.stage="close";
       await session.close();
       await session.closed;
       out.temporaryClosed=true;
+      out.stage="complete";
     } catch(err) {
       out.error=err.name;
+      out.detail=String(err.message).slice(0,160);
       if(session) { try { await session.close(); } catch {} }
     }
     return out;

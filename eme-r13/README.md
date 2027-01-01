@@ -15,3 +15,8 @@ approved provider adapter and actual browser bindings. The existing Electron
 baseline separately checks genuine standard EME temporary request generation
 using an invented CENC initialization-data key ID and no license-server
 traffic. No request body or session identifier is logged, no media is played.
+
+The R13 extension links this coordinator as a Rust static library into the C++
+ABI fixture host. It passes actual fixture callback identifiers and message
+bytes across a narrow C ABI; Rust verifies the lifecycle in parallel with
+the host's own checks. Real vendor modules are refused by this linked host.
