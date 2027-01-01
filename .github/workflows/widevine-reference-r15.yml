@@ -36,6 +36,10 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/wv-fixture"
           bash widevine-reference-r15/prepare.sh "$RUNNER_TEMP/wv-fixture"
+      - name: Verify native CENC parser on the exact generated development fixture
+        env:
+          WV_SYNTHETIC_FIXTURE: ${{ runner.temp }}/wv-fixture/encrypted.mp4
+        run: cargo run --offline --manifest-path eme-r13/Cargo.toml --example verify_synthetic_init
       - name: Standard EME and MSE reference playback
         run: |
           set -euo pipefail

@@ -36,3 +36,7 @@ notifications. It retains entire standard PSSH boxes in source order and
 validates versions, lengths, counts, and aggregate size, without interpreting
 opaque payloads or assuming a supported key system. Tests use fictional IDs
 and markers only. It is not yet connected to Blood's DOM or a real CDM.
+
+The R15 reference workflow also runs the native parser against the actual
+locally packaged development fixture before the supported Electron playback.
+No PSSH data leaves the runner and no native CDM playback is implied.
