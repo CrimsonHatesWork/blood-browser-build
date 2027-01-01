@@ -31,3 +31,14 @@ accepts only a four-byte test marker and cannot decrypt. Strict callback order,
 bounded identifiers and timeout checks prevent false-positive success. The
 real vendor binary remains initialization-only; this test does not establish
 real EME support or create actual keys, retrieve licenses or process media.
+
+## R20 reusable module lifetime adapter
+
+The public Chromium ABI loader is separated into `cdm_module.hh` using the
+module/wrapper responsibility split found in Chromium's open-source
+`media/cdm/cdm_module` and `cdm_wrapper`. It owns initialization, one typed
+stable-ABI instance and final destruction, confined to its owning thread.
+The host outlives the module. The non-decrypting fixture checks init/destroy/
+deinit ordering and rejection paths; a real vendor module remains
+initialization-only. This is an original small adapter using Chromium's
+public ABI, not a copied or linked full Chromium adapter.

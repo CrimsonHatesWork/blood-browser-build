@@ -1,0 +1,28 @@
+name: R20 Chromium CDM adapter dependency audit
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/chromium-adapter-r20.yml'
+      - 'chromium-adapter-r20/**'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Audit exact upstream revision without a full checkout
+        run: |
+          set -euo pipefail
+          base=https://chromium.googlesource.com/chromium/src
+          revision=$(git ls-remote "$base" refs/heads/main | cut -f1)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -p "$RUNNER_TEMP/chromium-adapter"
+          for f in cdm_adapter.h cdm_adapter.cc cdm_module.h cdm_module.cc cdm_wrapper.h supported_cdm_versions.h supported_cdm_versions.cc; do
+            curl --proto '=https' --proto-redir '=https' --retry 2 -fsSL "$base/+/$revision/media/cdm/$f?format=TEXT" | base64 -d > "$RUNNER_TEMP/chromium-adapter/$f"
+          done
+          python3 chromium-adapter-r20/audit.py "$RUNNER_TEMP/chromium-adapter" "$revision"

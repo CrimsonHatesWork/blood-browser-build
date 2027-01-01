@@ -2,10 +2,13 @@
 // Fictional ABI fixture; synthetic sessions only, never decrypts.
 #include "content_decryption_module.h"
 #include <string_view>
+#include <cstdlib>
+
+namespace { bool initialized=false; unsigned instances=0; }
 
 class Fixture final : public cdm::ContentDecryptionModule_10 {
  public:
-  explicit Fixture(cdm::Host_10* host) : host_(host) {}
+  explicit Fixture(cdm::Host_10* host) : host_(host) { ++instances; }
   void Initialize(bool id, bool persistent, bool secure) override {
     if (id || persistent || secure) { host_->OnInitialized(false); return; }
     auto* buffer = host_->Allocate(256);
@@ -55,7 +58,7 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
   void OnPlatformChallengeResponse(const cdm::PlatformChallengeResponse&) override {}
   void OnQueryOutputProtectionStatus(cdm::QueryResult result, uint32_t, uint32_t) override { protection_failure_ = result == cdm::kQueryFailed; }
   void OnStorageId(uint32_t, const uint8_t*, uint32_t) override {}
-  void Destroy() override { delete this; }
+  void Destroy() override { if (!initialized || instances!=1) std::abort(); --instances; delete this; }
  private:
   cdm::Host_10* host_;
   bool protection_failure_ = false;
@@ -76,11 +79,11 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
 };
 
 extern "C" {
-void INITIALIZE_CDM_MODULE() {}
-void DeinitializeCdmModule() {}
+void INITIALIZE_CDM_MODULE() { if (initialized || instances) std::abort(); initialized=true; }
+void DeinitializeCdmModule() { if (!initialized || instances) std::abort(); initialized=false; }
 const char* GetCdmVersion() { return "fixture-1"; }
 void* CreateCdmInstance(int abi, const char* key, uint32_t size, GetCdmHostFunc get, void* user) {
-  if (abi != 10 || std::string_view(key, size) != "org.slipmat.abi-test") return nullptr;
+  if (!initialized || instances || abi != 10 || std::string_view(key, size) != "org.slipmat.abi-test") return nullptr;
   auto* host = static_cast<cdm::Host_10*>(get(10, user));
   return host ? new Fixture(host) : nullptr;
 }

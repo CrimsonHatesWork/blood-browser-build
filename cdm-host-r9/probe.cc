@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Initialization and synthetic ABI fixture lifecycle only. No real license requests or media.
-#include "content_decryption_module.h"
+#include "cdm_module.hh"
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -320,18 +320,6 @@ class Host final : public cdm::Host_10 {
   }
 };
 
-struct Library {
-  void* handle;
-  explicit Library(const std::filesystem::path& path)
-      : handle(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)) {}
-  ~Library() { if (handle) dlclose(handle); }
-  Library(const Library&) = delete;
-  Library& operator=(const Library&) = delete;
-  template<class T> T symbol(const char* name) {
-    return reinterpret_cast<T>(dlsym(handle, name));
-  }
-};
-
 int fail(const char* reason) {
   std::cout << "{\"initialized\":false,\"playbackVerified\":false,\"reason\":\"" << reason << "\"}\n";
   return 1;
@@ -349,22 +337,15 @@ int main(int argc, char** argv) {
   std::error_code error;
   const auto path = std::filesystem::canonical(argv[2], error);
   if (error || !std::filesystem::is_regular_file(path, error)) return fail("CDM is not a regular file");
-  Library library(path);
-  if (!library.handle) return fail("loader rejected CDM");
-  const auto init = library.symbol<decltype(&INITIALIZE_CDM_MODULE)>("InitializeCdmModule_4");
-  const auto deinit = library.symbol<decltype(&DeinitializeCdmModule)>("DeinitializeCdmModule");
-  const auto create = library.symbol<decltype(&CreateCdmInstance)>("CreateCdmInstance");
-  const auto version = library.symbol<decltype(&GetCdmVersion)>("GetCdmVersion");
-  if (!init || !deinit || !create || !version) return fail("required ABI symbols absent");
-
+  // The host must outlive the module, even on an early return.
   Host host;
   host.session_test = session_test;
-  init();
+  CdmModule module(path);
+  if (!module.loaded()) return fail("loader rejected CDM");
+  if (!module.ready()) return fail("required ABI symbols absent");
   const std::string_view key_system = fixture ? "org.slipmat.abi-test" : "com.widevine.alpha";
-  auto* instance = static_cast<cdm::ContentDecryptionModule_10*>(
-      create(cdm::ContentDecryptionModule_10::kVersion, key_system.data(),
-             static_cast<uint32_t>(key_system.size()), &Host::get, &host));
-  if (!instance) { deinit(); return fail("CDM rejected interface or key system"); }
+  auto* instance = module.create(key_system, &Host::get, &host);
+  if (!instance) return fail("CDM rejected interface or key system");
   instance->Initialize(false, false, false);
   const auto deadline = Clock::now() + std::chrono::seconds(5);
   while (!host.result && !host.unexpected && Clock::now() < deadline) {
@@ -378,8 +359,7 @@ int main(int argc, char** argv) {
   if (host.protection_replies != host.protection_queries) host.unexpected = true;
   std::cerr << "CDM init callback state=" << host.result.load() << ", unsupported=" << host.unexpected.load() << ", outstanding buffer bytes=" << host.allocated.load() << '\n';
   const bool session_ok = !session_test || (host.result == 1 && !host.unexpected && host.run_fixture_session(*instance));
-  instance->Destroy();
-  deinit();
+  module.close();
   if (host.unexpected || host.result != 1 || host.allocated != 0) return fail("initialization failed or requested unsupported host service");
   if (!session_ok) return fail("synthetic session lifecycle failed");
   std::cout << "{\"initialized\":true,\"fixture\":" << (fixture ? "true" : "false")
