@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/r10.yml'
       - 'mse-framing-r10/**'
+      - 'aac-decoder-r12/**'
 permissions:
   contents: read
 jobs:
@@ -24,7 +25,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg clang lld
+          sudo apt-get install -y -qq ffmpeg clang lld libavformat-dev libavcodec-dev libavutil-dev pkg-config
       - name: Compile and test native framing
         working-directory: mse-framing-r10
         run: |
@@ -33,3 +34,14 @@ jobs:
           blood build mseprobe.main -o mseprobe
           ffmpeg -nostdin -loglevel error -f lavfi -i anullsrc=r=48000:cl=mono -t 4 -c:a aac -movflags +empty_moov+default_base_moof+frag_keyframe -frag_duration 1000000 -f mp4 fixture.mp4
           ./mseprobe fixture.mp4
+
+      - name: Decode the actual framed synthetic AAC stream
+        working-directory: mse-framing-r10
+        run: |
+          set -euo pipefail
+          clang -std=c17 -Wall -Wextra -Werror ../aac-decoder-r12/probe.c $(pkg-config --cflags --libs libavformat libavcodec libavutil) -lm -o aac-probe
+          ./mseprobe fixture.mp4 --emit | ./aac-probe
+          # Refuse malformed or truncated streams rather than claiming playback.
+          if printf 'invalid' | ./aac-probe; then exit 1; fi
+          head -c 32 fixture.mp4 > truncated.mp4
+          if ./mseprobe truncated.mp4 --emit | ./aac-probe; then exit 1; fi

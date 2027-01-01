@@ -2,7 +2,9 @@ namespace mseprobe
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
     let args = std.os.args()
-    if args.len() != 1 { return 2 }
+    if args.len() < 1 || args.len() > 2 { return 2 }
+    let emit = args.len() == 2 && args[1] == "--emit"
+    if args.len() == 2 && !emit { return 2 }
     let data = std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded_nofollow(args[0], mseframe.LIMIT)?)
     let framer = mseframe.Framer.new()
     let at: u64 = 0
@@ -15,6 +17,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
         for segment in segments {
             if segment.init { initial += 1 } else { media += 1 }
             total += segment.bytes.len()
+            if emit { std.sys.Stdio.write_out(segment.bytes.view_of())? }
         }
         at = end
     }
