@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/electron-baseline.yml'
       - 'electron-cdm-baseline/**'
+      - 'cdm-host-r9/probe.cc'
 permissions:
   contents: read
 jobs:

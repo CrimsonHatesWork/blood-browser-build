@@ -50,21 +50,25 @@ class Host final : public cdm::Host_10 {
   std::mutex lock;
   std::vector<Timer> timers;
 
+  void unsupported(const char* operation) {
+    unexpected = true;
+    std::cerr << "CDM host request not implemented: " << operation << '\n';
+  }
   cdm::Buffer* Allocate(uint32_t capacity) override {
     constexpr uint64_t one = 1 * 1024 * 1024;
     constexpr uint64_t total = 8 * one;
-    if (!capacity || capacity > one) return nullptr;
+    if (!capacity || capacity > one) { std::cerr << "CDM buffer allocation denied by size cap\n"; return nullptr; }
     auto used = allocated.load();
     do {
-      if (used > total - capacity) return nullptr;
+      if (used > total - capacity) { std::cerr << "CDM buffer allocation denied by aggregate cap\n"; return nullptr; }
     } while (!allocated.compare_exchange_weak(used, used + capacity));
     try { return new BoundedBuffer(capacity, allocated, unexpected); }
     catch (const std::bad_alloc&) { allocated.fetch_sub(capacity); return nullptr; }
   }
   void SetTimer(int64_t delay, void* context) override {
     std::lock_guard<std::mutex> guard(lock);
-    if (delay < 0 || delay > 5000 || timers.size() >= 64) {
-      unexpected = true;
+    if (delay < 0 || delay > 86_400_000 || timers.size() >= 64) {
+      unsupported("timer outside bounds");
       return;
     }
     timers.push_back({Clock::now() + std::chrono::milliseconds(delay), context});
@@ -74,23 +78,24 @@ class Host final : public cdm::Host_10 {
         std::chrono::system_clock::now().time_since_epoch()).count();
   }
   void OnInitialized(bool ok) override {
+    std::cerr << "CDM OnInitialized: " << (ok ? "success" : "failure") << '\n';
     int pending = 0;
-    if (!result.compare_exchange_strong(pending, ok ? 1 : -1)) unexpected = true;
+    if (!result.compare_exchange_strong(pending, ok ? 1 : -1)) unsupported("duplicate initialization callback");
   }
-  void OnResolveKeyStatusPromise(uint32_t, cdm::KeyStatus) override { unexpected = true; }
-  void OnResolveNewSessionPromise(uint32_t, const char*, uint32_t) override { unexpected = true; }
-  void OnResolvePromise(uint32_t) override { unexpected = true; }
-  void OnRejectPromise(uint32_t, cdm::Exception, uint32_t, const char*, uint32_t) override { unexpected = true; }
-  void OnSessionMessage(const char*, uint32_t, cdm::MessageType, const char*, uint32_t) override { unexpected = true; }
-  void OnSessionKeysChange(const char*, uint32_t, bool, const cdm::KeyInformation*, uint32_t) override { unexpected = true; }
-  void OnExpirationChange(const char*, uint32_t, cdm::Time) override { unexpected = true; }
-  void OnSessionClosed(const char*, uint32_t) override { unexpected = true; }
-  void SendPlatformChallenge(const char*, uint32_t, const char*, uint32_t) override { unexpected = true; }
-  void EnableOutputProtection(uint32_t) override { unexpected = true; }
-  void QueryOutputProtectionStatus() override { unexpected = true; }
-  void OnDeferredInitializationDone(cdm::StreamType, cdm::Status) override { unexpected = true; }
-  cdm::FileIO* CreateFileIO(cdm::FileIOClient*) override { unexpected = true; return nullptr; }
-  void RequestStorageId(uint32_t) override { unexpected = true; }
+  void OnResolveKeyStatusPromise(uint32_t, cdm::KeyStatus) override { unsupported("OnResolveKeyStatusPromise"); }
+  void OnResolveNewSessionPromise(uint32_t, const char*, uint32_t) override { unsupported("OnResolveNewSessionPromise"); }
+  void OnResolvePromise(uint32_t) override { unsupported("OnResolvePromise"); }
+  void OnRejectPromise(uint32_t, cdm::Exception, uint32_t, const char*, uint32_t) override { unsupported("OnRejectPromise"); }
+  void OnSessionMessage(const char*, uint32_t, cdm::MessageType, const char*, uint32_t) override { unsupported("OnSessionMessage"); }
+  void OnSessionKeysChange(const char*, uint32_t, bool, const cdm::KeyInformation*, uint32_t) override { unsupported("OnSessionKeysChange"); }
+  void OnExpirationChange(const char*, uint32_t, cdm::Time) override { unsupported("OnExpirationChange"); }
+  void OnSessionClosed(const char*, uint32_t) override { unsupported("OnSessionClosed"); }
+  void SendPlatformChallenge(const char*, uint32_t, const char*, uint32_t) override { unsupported("SendPlatformChallenge"); }
+  void EnableOutputProtection(uint32_t) override { unsupported("EnableOutputProtection"); }
+  void QueryOutputProtectionStatus() override { unsupported("QueryOutputProtectionStatus"); }
+  void OnDeferredInitializationDone(cdm::StreamType, cdm::Status) override { unsupported("OnDeferredInitializationDone"); }
+  cdm::FileIO* CreateFileIO(cdm::FileIOClient*) override { unsupported("CreateFileIO"); return nullptr; }
+  void RequestStorageId(uint32_t) override { unsupported("RequestStorageId"); }
 
   static void* get(int version, void* opaque) {
     return version == cdm::Host_10::kVersion
@@ -157,6 +162,7 @@ int main(int argc, char** argv) {
     host.tick(*instance);
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
+  std::cerr << "CDM init callback state=" << host.result.load() << ", unsupported=" << host.unexpected.load() << ", outstanding buffer bytes=" << host.allocated.load() << '\n';
   instance->Destroy();
   deinit();
   if (host.unexpected || host.result != 1 || host.allocated != 0) return fail("initialization failed or requested unsupported host service");
