@@ -11,3 +11,9 @@ Use the baseline's compiler, source revision and cold query mode. Do not
 disable access checking or edit unrelated functions. Success does not establish
 R6 native media support; a failed scalar build implicates a more general
 compiler issue than the media bridge's implementation.
+
+R11 result: scalar passed, nested state failed with the same 20 unrelated
+refusals as the full R6 patch (GitHub Actions 53112551773).
+R12 tests a flat version of exactly the same fields, with no logic changes,
+as the control for the full R6 flat-layout patch. The original comparison
+is preserved in commit 0cae5a284a2be5ed954e4f1192017c0ca883f220.

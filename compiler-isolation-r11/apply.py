@@ -10,11 +10,13 @@ needle='pub struct HtmlState {'
 assert s.count(needle)==1
 if variant=='scalar':
     replacement=needle+'\n    pub native_media_probe: u64 = 0'
-elif variant=='state':
-    source=(pathlib.Path(__file__).resolve().parent.parent/'browser-media-r6/native_media.blood').read_text()
-    declaration=source[source.index('pub struct NativeMediaBridge {'):source.index('\npub fn native_media_enable')]
-    (web/'native_media.blood').write_text('namespace web\n\n'+declaration+'\n')
-    replacement=needle+'\n    pub native_media: NativeMediaBridge = NativeMediaBridge {}'
+elif variant=='flat':
+    import ast
+    apply=(pathlib.Path(__file__).resolve().parent.parent/'browser-media-r6/apply.py').read_text()
+    line=next(l for l in apply.splitlines() if l.startswith("edit(web/'html_state.blood'"))
+    args=ast.parse(line).body[0].value.args
+    [(old,replacement)]=ast.literal_eval(args[1])
+    assert old==needle
 else:
     raise ValueError(variant)
 path.write_text(s.replace(needle,replacement,1))

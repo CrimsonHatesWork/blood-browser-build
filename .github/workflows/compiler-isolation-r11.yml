@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [scalar, state]
+        variant: [flat]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
