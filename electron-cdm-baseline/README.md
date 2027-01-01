@@ -18,3 +18,9 @@ ABI and an empty environment. It does not open a session, generate a license
 request, decode any data, alter identity or grant a media entitlement.
 A successful initialization is a technical compatibility result only, not
 vendor approval for redistribution or protected playback in Blood.
+
+R13 extends the supported Electron EME test with a temporary session and
+synthetic W3C Common SystemID initialization data. It attempts generation of
+an opaque request and closes the session without contacting a license server
+or supplying a response. The result is tracked separately from initialization;
+this does not establish playback or a supported Blood CDM integration.

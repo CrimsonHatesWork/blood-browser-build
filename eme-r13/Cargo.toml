@@ -1,0 +1,8 @@
+[package]
+name = "blood-eme-coordinator"
+version = "0.13.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Bounded temporary EME session coordinator; fixture-only"
+[lib]
+path = "src/lib.rs"

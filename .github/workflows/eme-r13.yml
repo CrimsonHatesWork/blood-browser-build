@@ -1,0 +1,22 @@
+name: R13 temporary EME coordinator
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/eme-r13.yml'
+      - 'eme-r13/**'
+permissions:
+  contents: read
+jobs:
+  coordinator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test and lint the native session coordinator
+        working-directory: eme-r13
+        run: |
+          cargo test --offline
+          cargo clippy --offline --all-targets -- -D warnings

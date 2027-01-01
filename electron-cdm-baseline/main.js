@@ -1,4 +1,4 @@
-// No Apple account, media URLs, licence requests or protected content.
+// No Apple account, media URLs, license-server traffic or protected content.
 const {app, BrowserWindow, components} = require('electron');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -49,6 +49,51 @@ async function run() {
   })()`), 30000, 'EME probe timed out');
   console.log(JSON.stringify({electron:process.versions.electron,...result,appleMusicVerified:false}));
   if (!result.eme || !result.mediaKeys) throw new Error('Widevine unavailable through official Electron');
+  // Standard EME request generation on an invented key ID. No license server
+  // is contacted, and no opaque message bytes or session IDs leave the page.
+  const sessionResult = await timeout(win.webContents.executeJavaScript(`(async()=>{
+    const out={requestGenerated:false,temporaryClosed:false,messageReceived:false,licenseSent:false,playbackVerified:false};
+    let session;
+    try {
+      const access=await navigator.requestMediaKeySystemAccess('com.widevine.alpha',[{
+        initDataTypes:['cenc'], sessionTypes:['temporary'],
+        distinctiveIdentifier:'not-allowed', persistentState:'not-allowed',
+        audioCapabilities:[{contentType:'audio/mp4; codecs="mp4a.40.2"'}]
+      }]);
+      const keys=await access.createMediaKeys();
+      session=keys.createSession('temporary');
+      // W3C Common SystemID PSSH v1, one arbitrary test KID, zero data.
+      const pssh=Uint8Array.from([
+        0,0,0,52,112,115,115,104,1,0,0,0,
+        16,119,239,236,192,178,77,2,172,227,60,30,82,226,251,75,
+        0,0,0,1,83,76,73,80,77,65,84,45,84,69,83,84,45,48,48,49,
+        0,0,0,0
+      ]);
+      let timer;
+      const message=new Promise(resolve=>{
+        session.addEventListener('message',event=>{
+          clearTimeout(timer);
+          resolve(event.messageType==='license-request' && event.message.byteLength>0);
+        },{once:true});
+        timer=setTimeout(()=>resolve(false),5000);
+      });
+      await session.generateRequest('cenc',pssh);
+      out.requestGenerated=!!session.sessionId;
+      out.messageReceived=await message;
+      await session.close();
+      await session.closed;
+      out.temporaryClosed=true;
+    } catch(err) {
+      out.error=err.name;
+      if(session) { try { await session.close(); } catch {} }
+    }
+    return out;
+  })()`), 25000, 'temporary EME session timed out');
+  console.log(JSON.stringify({supportedElectronTemporarySession:sessionResult}));
+  if (!sessionResult.requestGenerated || !sessionResult.messageReceived || !sessionResult.temporaryClosed) {
+    console.log('Temporary session probe did not pass; no protected playback capability claimed.');
+  }
+
 }
 run().then(() => {
   if (win) win.destroy();
