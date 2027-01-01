@@ -11,13 +11,13 @@ jobs:
   baseline:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - name: Install exact official Electron release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -44,3 +44,17 @@ jobs:
               readelf -W --dyn-syms "$cdm" | grep -E 'InitializeCdmModule_|DeinitializeCdmModule|CreateCdmInstance|GetCdmVersion'
             done
           # No artifact upload: vendor binaries and profile remain on the ephemeral runner.
+      - name: Test initialization through native R9 CDM ABI host
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cdm-headers" "$RUNNER_TEMP/cdm-probe-home"
+          for f in content_decryption_module.h content_decryption_module_export.h; do
+            curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "https://chromium.googlesource.com/chromium/cdm/+/de15835e4369e8915bfb86744e158c847c96d936/$f?format=TEXT" | base64 -d > "$RUNNER_TEMP/cdm-headers/$f"
+          done
+          clang++ -std=c++20 -Wall -Wextra -Werror -I"$RUNNER_TEMP/cdm-headers" cdm-host-r9/probe.cc -pthread -ldl -o "$RUNNER_TEMP/cdm-probe"
+          mapfile -t cdms < <(find "$RUNNER_TEMP/isolated-cdm-profile" -type f -name libwidevinecdm.so)
+          test "${#cdms[@]}" -eq 1
+          # Initialization only, with no persistent state, media/session/license
+          # requests, account data, or credentials in the subprocess environment.
+          # No vendor binary is copied or uploaded.
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP/cdm-probe-home" timeout 15s "$RUNNER_TEMP/cdm-probe" --licensed-cdm "${cdms[0]}"

@@ -12,3 +12,9 @@ The job reports component presence and public ELF ABI symbol names only.
 The vendor binary and profile are never uploaded or redistributed. This
 does not establish permission to use the module outside Electron or prove
 that Blood can host it. Blood needs separately authorized integration.
+
+A separate initialization-only R9 probe uses the installed module's public
+ABI and an empty environment. It does not open a session, generate a license
+request, decode any data, alter identity or grant a media entitlement.
+A successful initialization is a technical compatibility result only, not
+vendor approval for redistribution or protected playback in Blood.
