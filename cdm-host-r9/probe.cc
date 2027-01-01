@@ -2,6 +2,7 @@
 // Initialization and synthetic ABI fixture lifecycle only. No real license requests or media.
 #include "content_decryption_module.h"
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -95,6 +96,8 @@ class Host final : public cdm::Host_10 {
   std::string session;
   unsigned stage = 0;
   unsigned rejections = 0;
+  unsigned status_events = 0;
+  unsigned expiration_events = 0;
   bool matching_session(const char* value, uint32_t size) const {
     return value && size <= 256 && !session.empty() && std::string_view(value, size) == session;
   }
@@ -176,11 +179,36 @@ class Host final : public cdm::Host_10 {
     forward(4,promise);
 #endif
   }
-  void OnSessionKeysChange(const char*, uint32_t, bool, const cdm::KeyInformation*, uint32_t) override {
-    // The synthetic session never creates usable or real keys.
-    unsupported("OnSessionKeysChange");
+  void OnSessionKeysChange(const char* value, uint32_t size, bool usable, const cdm::KeyInformation* info, uint32_t count) override {
+    std::lock_guard<std::mutex> guard(event_lock);
+    // This mode is fixture-only; never claim a usable key or real provider.
+    if (!session_test || !matching_session(value,size) || usable || !info || count!=1 ||
+        !info[0].key_id || info[0].key_id_size!=7 || info[0].system_code!=0 ||
+        std::string_view(reinterpret_cast<const char*>(info[0].key_id),7)!="FIXTURE" ||
+        !((stage==2 && status_events==0 && info[0].status==cdm::kStatusPending) ||
+          (stage==3 && status_events==1 && info[0].status==cdm::kExpired))) {
+      unsupported("unexpected fixture key status"); return;
+    }
+    ++status_events;
+#ifdef R13_COORDINATOR
+    char payload[8] = {static_cast<char>(status_events)};
+    std::memcpy(payload+1,info[0].key_id,7);
+    forward(6,0,value,size,payload,sizeof(payload));
+#endif
   }
-  void OnExpirationChange(const char*, uint32_t, cdm::Time) override { unsupported("OnExpirationChange"); }
+  void OnExpirationChange(const char* value, uint32_t size, cdm::Time expiry) override {
+    std::lock_guard<std::mutex> guard(event_lock);
+    if (!session_test || !matching_session(value,size) || stage!=3 || expiration_events!=0 || expiry!=100.0) {
+      unsupported("unexpected fixture expiration"); return;
+    }
+    ++expiration_events;
+#ifdef R13_COORDINATOR
+    const uint64_t bits = std::bit_cast<uint64_t>(expiry);
+    char payload[8];
+    for (unsigned i=0;i<8;++i) payload[i]=static_cast<char>((bits>>(8*i))&255);
+    forward(7,0,value,size,payload,sizeof(payload));
+#endif
+  }
   void OnSessionClosed(const char* value, uint32_t size) override {
     std::lock_guard<std::mutex> guard(event_lock);
     if (!session_test || stage != 5 || !matching_session(value,size)) {
@@ -249,7 +277,7 @@ class Host final : public cdm::Host_10 {
     if (!r13_fixture_issue(coordinator,3,4,nullptr,0)) return false;
 #endif
     instance.CloseSession(4,id.data(),length);
-    const bool ok = await_stage(instance,6) && rejections == 1 && session_id().empty();
+    const bool ok = await_stage(instance,6) && rejections == 1 && status_events == 2 && expiration_events == 1 && session_id().empty();
 #ifdef R13_COORDINATOR
     return ok && r13_fixture_completed(coordinator);
 #else

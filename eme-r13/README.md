@@ -40,3 +40,9 @@ and markers only. It is not yet connected to Blood's DOM or a real CDM.
 The R15 reference workflow also runs the native parser against the actual
 locally packaged development fixture before the supported Electron playback.
 No PSSH data leaves the runner and no native CDM playback is implied.
+
+R19 handles bounded key-status snapshots and expiration metadata in the Rust
+coordinator. IDs remain opaque and the fictional fixture reports only pending
+and expired, never usable. The actual ABI callbacks pass through the existing
+queue into Rust. Tests cover stale documents, duplicate IDs, nonfinite expiry,
+unchanged snapshots, and clear status on close. No real provider claims.

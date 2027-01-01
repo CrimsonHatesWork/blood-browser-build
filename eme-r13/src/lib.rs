@@ -7,6 +7,7 @@ const MAX_SESSIONS: usize = 16;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_ID: usize = 256;
 const MAX_MESSAGES: usize = 16;
+const MAX_KEYS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -18,6 +19,11 @@ pub enum Phase { New, Opening, Active, Closing, Closed, Failed }
 pub enum Operation { Generate, Update, Close }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessageType { LicenseRequest, LicenseRenewal, LicenseRelease, IndividualizationRequest }
+// The fixture intentionally cannot report a usable key. Neither status nor
+// expiration metadata is a decryption or provider authorization signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyStatus { Pending, Expired, InternalError, Released, OutputRestricted, OutputDownscaled }
+pub struct KeyStatusEntry { pub id: Vec<u8>, pub status: KeyStatus }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticket {
@@ -38,11 +44,15 @@ pub enum Event {
     Rejected(Ticket),
     Message { document: u64, session: u64, peer_id: Vec<u8>, kind: MessageType, data: Vec<u8> },
     Closed { document: u64, session: u64, peer_id: Vec<u8> },
+    KeyStatuses { document: u64, session: u64, peer_id: Vec<u8>, entries: Vec<KeyStatusEntry> },
+    Expiration { document: u64, session: u64, peer_id: Vec<u8>, seconds: Option<f64> },
 }
 pub enum Delivery {
     Settled { ticket: Ticket, ok: bool },
     Message { session: u64, kind: MessageType, data: Vec<u8> },
     Closed { session: u64 },
+    KeyStatuses { session: u64 },
+    Expiration { session: u64, seconds: Option<f64> },
 }
 struct Session {
     phase: Phase,
@@ -51,6 +61,8 @@ struct Session {
     close_event: bool,
     close_resolved: bool,
     messages: usize,
+    keys: BTreeMap<Vec<u8>, KeyStatus>,
+    expiration: Option<f64>,
 }
 pub struct Coordinator {
     document: u64,
@@ -76,11 +88,15 @@ impl Coordinator {
         let id = self.id()?;
         self.sessions.insert(id, Session {
             phase: Phase::New, peer_id: Vec::new(), pending: None,
-            close_event: false, close_resolved: false, messages: 0,
+            close_event: false, close_resolved: false, messages: 0, keys: BTreeMap::new(), expiration: None,
         });
         Ok(id)
     }
     pub fn phase(&self, id: u64) -> Option<Phase> { self.sessions.get(&id).map(|s|s.phase) }
+    pub fn key_status(&self,id:u64,key:&[u8])->Option<KeyStatus> {
+        self.sessions.get(&id)?.keys.get(key).copied()
+    }
+    pub fn expiration(&self,id:u64)->Option<f64> { self.sessions.get(&id)?.expiration }
     pub fn issue(&mut self, id: u64, op: Operation, data: &[u8]) -> Result<Command, Error> {
         if data.len() > MAX_BYTES || (op == Operation::Close) != data.is_empty() {
             return Err(Error::InvalidData);
@@ -164,12 +180,34 @@ impl Coordinator {
                 s.messages += 1;
                 Ok(vec![Delivery::Message{session,kind,data}])
             }
+            Event::KeyStatuses{document,session,peer_id,entries} => {
+                if entries.len()>MAX_KEYS { return Err(Error::Capacity); }
+                let mut next=BTreeMap::new();
+                for entry in entries {
+                    if entry.id.is_empty() || entry.id.len()>MAX_ID || next.insert(entry.id,entry.status).is_some() { return Err(Error::InvalidData); }
+                }
+                let s=self.by_peer(document,session,&peer_id)?;
+                if s.phase!=Phase::Active { return Err(Error::InvalidState); }
+                if s.keys==next { return Ok(Vec::new()); }
+                s.keys=next;
+                Ok(vec![Delivery::KeyStatuses{session}])
+            }
+            Event::Expiration{document,session,peer_id,seconds} => {
+                if seconds.is_some_and(|t| !t.is_finite() || t<0.0) { return Err(Error::InvalidData); }
+                let s=self.by_peer(document,session,&peer_id)?;
+                if s.phase!=Phase::Active { return Err(Error::InvalidState); }
+                if s.expiration==seconds { return Ok(Vec::new()); }
+                s.expiration=seconds;
+                Ok(vec![Delivery::Expiration{session,seconds}])
+            }
             Event::Closed{document,session,peer_id} => {
                 let s = self.by_peer(document,session,&peer_id)?;
                 if s.close_event || !matches!(s.phase,Phase::Active|Phase::Closing) {
                     return Err(Error::Stale);
                 }
                 s.close_event = true;
+                s.keys.clear();
+                s.expiration=None;
                 if s.phase == Phase::Active {
                     s.phase = Phase::Closed;
                     let mut out = Vec::new();
@@ -258,6 +296,23 @@ mod tests {
         assert!(matches!(c.navigate(2).unwrap().as_slice(),[Delivery::Settled{ok:false,..},Delivery::Closed{..}]));
         assert!(matches!(c.apply(Event::Resolved(u.ticket)),Err(Error::Stale)));
         assert!(matches!(c.apply(Event::Closed{document:1,session:id,peer_id:peer}),Err(Error::Stale)));
+    }
+    #[test] fn status_and_expiration_are_scoped_and_fail_closed() {
+        let mut c=test_context(); let (id,_,peer)=opened(&mut c);
+        let status=|document,status|Event::KeyStatuses{document,session:id,peer_id:peer.clone(),entries:vec![KeyStatusEntry{id:b"fixture-id".to_vec(),status}]};
+        assert!(matches!(c.apply(status(1,KeyStatus::Pending)).unwrap().as_slice(),[Delivery::KeyStatuses{..}]));
+        assert_eq!(c.key_status(id,b"fixture-id"),Some(KeyStatus::Pending));
+        assert!(c.apply(status(1,KeyStatus::Pending)).unwrap().is_empty());
+        assert!(matches!(c.apply(status(1,KeyStatus::Expired)).unwrap().as_slice(),[Delivery::KeyStatuses{..}]));
+        let exp=|seconds|Event::Expiration{document:1,session:id,peer_id:peer.clone(),seconds};
+        assert!(matches!(c.apply(exp(Some(f64::NAN))),Err(Error::InvalidData)));
+        assert!(matches!(c.apply(exp(Some(100.0))).unwrap().as_slice(),[Delivery::Expiration{..}]));
+        assert_eq!(c.expiration(id),Some(100.0));
+        let dupe=Event::KeyStatuses{document:1,session:id,peer_id:peer.clone(),entries:(0..2).map(|_|KeyStatusEntry{id:b"fixture-id".to_vec(),status:KeyStatus::Pending}).collect()};
+        assert!(matches!(c.apply(dupe),Err(Error::InvalidData)));
+        assert_eq!(c.key_status(id,b"fixture-id"),Some(KeyStatus::Expired));
+        c.navigate(2).unwrap();
+        assert!(matches!(c.apply(status(1,KeyStatus::Pending)),Err(Error::Stale)));
     }
     #[test] fn rejects_and_caps() {
         let mut c=test_context();

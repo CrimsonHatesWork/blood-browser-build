@@ -28,12 +28,15 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
     open_ = true;
     host_->OnResolveNewSessionPromise(id,"fixture-session",15);
     host_->OnSessionMessage("fixture-session",15,cdm::kLicenseRequest,"TEST",4);
+    report_status(cdm::kStatusPending);
   }
   void LoadSession(uint32_t id, cdm::SessionType, const char*, uint32_t) override { reject(id); }
   void UpdateSession(uint32_t id, const char* value, uint32_t size, const uint8_t* data, uint32_t length) override {
     if (!valid(value,size) || updated_ || !test_marker(data,length)) { reject(id); return; }
     updated_ = true;
     host_->OnResolvePromise(id);
+    report_status(cdm::kExpired);
+    host_->OnExpirationChange("fixture-session",15,100.0);
   }
   void CloseSession(uint32_t id, const char* value, uint32_t size) override {
     if (!valid(value,size) || !updated_) { reject(id); return; }
@@ -63,6 +66,11 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
   }
   static bool test_marker(const uint8_t* data, uint32_t length) {
     return data && length == 4 && std::string_view(reinterpret_cast<const char*>(data),length) == "TEST";
+  }
+  void report_status(cdm::KeyStatus status) {
+    const uint8_t marker[]={'F','I','X','T','U','R','E'};
+    const cdm::KeyInformation info{marker,sizeof(marker),status,0};
+    host_->OnSessionKeysChange("fixture-session",15,false,&info,1);
   }
   void reject(uint32_t id) { host_->OnRejectPromise(id, cdm::kExceptionNotSupportedError, 0, nullptr, 0); }
 };

@@ -7,13 +7,15 @@ pub struct Fixture {
     pending: Option<(u32, Ticket)>,
     delivered: usize,
     rejected: usize,
+    statuses: usize,
+    expirations: usize,
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn r13_fixture_create() -> *mut Fixture {
     let Ok(mut state) = Coordinator::fixture(1,true,FIXTURE_SYSTEM,true) else { return std::ptr::null_mut(); };
     let Ok(session) = state.create_session() else { return std::ptr::null_mut(); };
-    Box::into_raw(Box::new(Fixture{state,session,pending:None,delivered:0,rejected:0}))
+    Box::into_raw(Box::new(Fixture{state,session,pending:None,delivered:0,rejected:0,statuses:0,expirations:0}))
 }
 
 // Safety: the host owns a live, uniquely borrowed handle, and the byte range
@@ -55,6 +57,15 @@ pub unsafe extern "C" fn r13_fixture_event(h:*mut Fixture, code:u32, promise:u32
         3=>{let Some(ticket)=ticket else{return false;}; Event::Resolved(ticket)},
         4=>{let Some(ticket)=ticket else{return false;}; Event::Rejected(ticket)},
         5=>Event::Closed{document:1,session:f.session,peer_id:peer.to_vec()},
+        6=>{
+            let Some((&tag, id))=message.split_first() else{return false;};
+            let status=match tag {1=>KeyStatus::Pending,2=>KeyStatus::Expired,_=>return false};
+            Event::KeyStatuses{document:1,session:f.session,peer_id:peer.to_vec(),entries:vec![KeyStatusEntry{id:id.to_vec(),status}]}
+        },
+        7=>{
+            let Ok(raw)=<[u8;8]>::try_from(message) else{return false;};
+            Event::Expiration{document:1,session:f.session,peer_id:peer.to_vec(),seconds:Some(f64::from_le_bytes(raw))}
+        },
         _=>return false,
     };
     let Ok(out)=f.state.apply(event) else{return false;};
@@ -67,6 +78,15 @@ pub unsafe extern "C" fn r13_fixture_event(h:*mut Fixture, code:u32, promise:u32
                 f.delivered+=1;
             }
             Delivery::Closed{..}=>(),
+            Delivery::KeyStatuses{session}=>{
+                let want=if f.statuses==0 {KeyStatus::Pending} else {KeyStatus::Expired};
+                if f.state.key_status(session,b"FIXTURE")!=Some(want) {return false;}
+                f.statuses+=1;
+            },
+            Delivery::Expiration{seconds,..}=>{
+                if seconds!=Some(100.0) {return false;}
+                f.expirations+=1;
+            },
         }
     }
     true
@@ -77,7 +97,7 @@ pub unsafe extern "C" fn r13_fixture_event(h:*mut Fixture, code:u32, promise:u32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn r13_fixture_completed(h:*mut Fixture) -> bool {
     let Some(f)=(unsafe{h.as_ref()}) else{return false;};
-    f.state.phase(f.session)==Some(Phase::Closed)&&f.pending.is_none()&&f.delivered==1&&f.rejected==1
+    f.state.phase(f.session)==Some(Phase::Closed)&&f.pending.is_none()&&f.delivered==1&&f.rejected==1&&f.statuses==2&&f.expirations==1
 }
 
 /// # Safety
