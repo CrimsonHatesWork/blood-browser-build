@@ -46,6 +46,8 @@ class Host final : public cdm::Host_10 {
   std::atomic<int> result{0};
   std::atomic<bool> unexpected{false};
   std::atomic<uint64_t> allocated{0};
+  std::atomic<unsigned> protection_queries{0};
+  std::atomic<unsigned> protection_replies{0};
   struct Timer { Clock::time_point due; void* context; };
   std::mutex lock;
   std::vector<Timer> timers;
@@ -92,7 +94,11 @@ class Host final : public cdm::Host_10 {
   void OnSessionClosed(const char*, uint32_t) override { unsupported("OnSessionClosed"); }
   void SendPlatformChallenge(const char*, uint32_t, const char*, uint32_t) override { unsupported("SendPlatformChallenge"); }
   void EnableOutputProtection(uint32_t) override { unsupported("EnableOutputProtection"); }
-  void QueryOutputProtectionStatus() override { unsupported("QueryOutputProtectionStatus"); }
+  void QueryOutputProtectionStatus() override {
+    // The isolated probe has no trustworthy display/HDCP information.
+    // Queue an honest failure response, never claim protection was enabled.
+    if (protection_queries.fetch_add(1) >= 16) unsupported("excessive output-protection queries");
+  }
   void OnDeferredInitializationDone(cdm::StreamType, cdm::Status) override { unsupported("OnDeferredInitializationDone"); }
   cdm::FileIO* CreateFileIO(cdm::FileIOClient*) override { unsupported("CreateFileIO"); return nullptr; }
   void RequestStorageId(uint32_t) override { unsupported("RequestStorageId"); }
@@ -103,6 +109,12 @@ class Host final : public cdm::Host_10 {
   }
 
   void tick(cdm::ContentDecryptionModule_10& instance) {
+    const auto requested = protection_queries.load();
+    while (!unexpected && protection_replies.load() < requested) {
+      ++protection_replies;
+      std::cerr << "CDM output-protection query: unavailable, returning kQueryFailed\n";
+      instance.OnQueryOutputProtectionStatus(cdm::kQueryFailed, 0, 0);
+    }
     std::vector<void*> ready;
     {
       std::lock_guard<std::mutex> guard(lock);
@@ -162,10 +174,15 @@ int main(int argc, char** argv) {
     host.tick(*instance);
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
+  // Initialization can resolve synchronously after requesting output status.
+  // Deliver any queued honest replies before destroying the instance.
+  for (unsigned i=0; i<16 && !host.unexpected && host.protection_replies < host.protection_queries; ++i)
+    host.tick(*instance);
+  if (host.protection_replies != host.protection_queries) host.unexpected = true;
   std::cerr << "CDM init callback state=" << host.result.load() << ", unsupported=" << host.unexpected.load() << ", outstanding buffer bytes=" << host.allocated.load() << '\n';
   instance->Destroy();
   deinit();
   if (host.unexpected || host.result != 1 || host.allocated != 0) return fail("initialization failed or requested unsupported host service");
   std::cout << "{\"initialized\":true,\"fixture\":" << (fixture ? "true" : "false")
-            << ",\"abi\":10,\"playbackVerified\":false,\"widevineVerified\":false}\n";
+            << ",\"abi\":10,\"outputProtectionVerified\":false,\"playbackVerified\":false,\"widevineVerified\":false}\n";
 }

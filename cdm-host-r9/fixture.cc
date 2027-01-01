@@ -17,9 +17,10 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
     const bool oversized = excess != nullptr;
     if (oversized) { excess->Destroy(); }
     if (!good || oversized) { host_->OnInitialized(false); return; }
+    host_->QueryOutputProtectionStatus();
     host_->SetTimer(5, this);
   }
-  void TimerExpired(void* context) override { host_->OnInitialized(context == this); }
+  void TimerExpired(void* context) override { host_->OnInitialized(context == this && protection_failure_); }
   void GetStatusForPolicy(uint32_t id, const cdm::Policy&) override { reject(id); }
   void SetServerCertificate(uint32_t id, const uint8_t*, uint32_t) override { reject(id); }
   void CreateSessionAndGenerateRequest(uint32_t id, cdm::SessionType, cdm::InitDataType, const uint8_t*, uint32_t) override { reject(id); }
@@ -35,11 +36,12 @@ class Fixture final : public cdm::ContentDecryptionModule_10 {
   cdm::Status DecryptAndDecodeFrame(const cdm::InputBuffer_2&, cdm::VideoFrame*) override { return cdm::kDecodeError; }
   cdm::Status DecryptAndDecodeSamples(const cdm::InputBuffer_2&, cdm::AudioFrames*) override { return cdm::kDecodeError; }
   void OnPlatformChallengeResponse(const cdm::PlatformChallengeResponse&) override {}
-  void OnQueryOutputProtectionStatus(cdm::QueryResult, uint32_t, uint32_t) override {}
+  void OnQueryOutputProtectionStatus(cdm::QueryResult result, uint32_t, uint32_t) override { protection_failure_ = result == cdm::kQueryFailed; }
   void OnStorageId(uint32_t, const uint8_t*, uint32_t) override {}
   void Destroy() override { delete this; }
  private:
   cdm::Host_10* host_;
+  bool protection_failure_ = false;
   void reject(uint32_t id) { host_->OnRejectPromise(id, cdm::kExceptionNotSupportedError, 0, nullptr, 0); }
 };
 
