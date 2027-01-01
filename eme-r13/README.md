@@ -30,3 +30,9 @@ used solely by the initialization probe and supported reference host.
 
 R16 verifies an actual rejected duplicate update propagates from the ABI
 fixture into Rust before a later close succeeds. No usable keys are synthesized.
+
+R17 adds a bounded CENC initialization-data reader for future MSE encrypted
+notifications. It retains entire standard PSSH boxes in source order and
+validates versions, lengths, counts, and aggregate size, without interpreting
+opaque payloads or assuming a supported key system. Tests use fictional IDs
+and markers only. It is not yet connected to Blood's DOM or a real CDM.

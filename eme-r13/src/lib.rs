@@ -204,6 +204,7 @@ impl Coordinator {
 // Fixture-only C ABI. Each handle is thread-confined (or externally serialized)
 // by its owning C++ host. Real vendor modules never enter this adapter.
 mod fixture_ffi;
+pub mod init_data;
 
 #[cfg(test)]
 mod tests {
