@@ -1,0 +1,196 @@
+/// One clear AAC test SourceBuffer per opted-in blank document.
+/// All state lives on the existing private rooted media object. No new
+/// browser host arenas, no public streaming/CDM support claim.
+namespace web
+
+priv const MSE_LIMIT: u64 = 8_388_608
+priv const MSE_CHUNK: u64 = 65_536
+// Extra root slots: source=10, buffer=11, list=12, state=13 (closed/open/ended/fail),
+// operation=14 (attach/append/end), taken=15, serial=16, data=17, total=18,
+// URL=19, enabled=20. Acknowledgments are private, not script-accessible.
+priv fn mse_root(rt: js.Runtime) -> js.Value {
+    let o = native_media_object(rt)
+    if o.is_object() && nm_get(rt,o,20) == 1 { o } else { js.UNDEFINED }
+}
+pub fn native_mse_enable(mut rt: js.Runtime) -> bool {
+    let o = native_media_object(rt)
+    if !o.is_object() || nm_get(rt,o,20) != 0 { return false }
+    nm_set(mut rt,o,20,1)
+    true
+}
+priv fn mse_valid(rt: js.Runtime, o: js.Value, slot: u32, this: Handle) -> bool {
+    o.is_object() && rt.hidden(o,slot).is_object() && unwrap(rt,rt.hidden(o,slot)).ix == this.ix
+}
+priv fn mse_type(t: str) -> bool {
+    t == "audio/mp4; codecs=\"mp4a.40.2\"" || t == "audio/mp4;codecs=mp4a.40.2"
+}
+pub fn MediaSource_is_type_supported(rt: js.Runtime, t: str) -> bool {
+    mse_root(rt).is_object() && mse_type(t)
+}
+pub fn MediaSource_new(mut rt: js.Runtime) -> Handle fails { js.Throw } {
+    let o = mse_root(rt)
+    if !o.is_object() || rt.hidden(o,10).is_object() { fail html_error(mut rt,"NotSupportedError") }
+    let h = rt.host.slots.event_target.add(EventTarget {},CLS_MEDIA_SOURCE)
+    let list = rt.host.slots.event_target.add(EventTarget {},CLS_SOURCE_BUFFER_LIST)
+    let source = wrap_event_target(mut rt,h)
+    let list_value = wrap_event_target(mut rt,list)
+    rt.set_hidden(o,10,source)
+    rt.set_hidden(o,12,list_value)
+    h
+}
+pub fn MediaSource_ready_state(rt: js.Runtime, this: Handle) -> str {
+    let o = mse_root(rt)
+    if !mse_valid(rt,o,10,this) { return "closed" }
+    let state = nm_get(rt,o,13)
+    if state == 1 { "open" } else if state == 2 { "ended" } else { "closed" }
+}
+pub fn MediaSource_source_buffers(rt: js.Runtime, this: Handle) -> Handle {
+    let o = mse_root(rt)
+    if !mse_valid(rt,o,10,this) { return NO_HANDLE }
+    Handle { ix: unwrap(rt,rt.hidden(o,12)).ix }
+}
+pub fn SourceBufferList_length(rt: js.Runtime, this: Handle) -> u32 {
+    let o = mse_root(rt)
+    if mse_valid(rt,o,12,this) && rt.hidden(o,11).is_object() { 1 } else { 0 }
+}
+pub fn SourceBufferList_item(rt: js.Runtime, this: Handle, i: u32) -> Handle {
+    let o = mse_root(rt)
+    if i != 0 || SourceBufferList_length(rt,this) == 0 { return NO_HANDLE }
+    Handle { ix: unwrap(rt,rt.hidden(o,11)).ix }
+}
+pub fn MediaSource_add_source_buffer(mut rt: js.Runtime, this: Handle, t: str) -> Handle fails { js.Throw } {
+    let o = mse_root(rt)
+    if !mse_valid(rt,o,10,this) || nm_get(rt,o,13) != 1 { fail html_error(mut rt,"InvalidStateError") }
+    if !mse_type(t) { fail html_error(mut rt,"NotSupportedError") }
+    if rt.hidden(o,11).is_object() { fail html_error(mut rt,"QuotaExceededError") }
+    let h = rt.host.slots.event_target.add(EventTarget {},CLS_SOURCE_BUFFER)
+    let value = wrap_event_target(mut rt,h)
+    rt.set_hidden(o,11,value)
+    h
+}
+priv fn mse_issue(mut rt: js.Runtime, o: js.Value, op: u64) -> bool {
+    let s = nm_get(rt,o,16)
+    if nm_get(rt,o,14) != 0 || s >= 9007199254740991 { return false }
+    nm_set(mut rt,o,16,s+1)
+    nm_set(mut rt,o,14,op)
+    nm_set(mut rt,o,15,0)
+    true
+}
+pub fn SourceBuffer_updating(rt: js.Runtime, this: Handle) -> bool {
+    let o = mse_root(rt)
+    mse_valid(rt,o,11,this) && nm_get(rt,o,14) == 2
+}
+pub fn SourceBuffer_append_buffer(mut rt: js.Runtime, this: Handle, data: js.Value) fails { js.Throw } {
+    let o = mse_root(rt)
+    if !mse_valid(rt,o,11,this) || nm_get(rt,o,13) != 1 || nm_get(rt,o,14) != 0 {
+        fail html_error(mut rt,"InvalidStateError")
+    }
+    let .Some(span) = rt.buffer_span(data) else { fail rt.type_error("Expected a BufferSource") }
+    if span.2 == 0 || span.2 > MSE_CHUNK || span.2 > MSE_LIMIT - nm_get(rt,o,18) {
+        fail html_error(mut rt,"QuotaExceededError")
+    }
+    let encoded = std.enc.base64_str(rt.buffers[span.0].view_of()[span.1..span.1+span.2],.Standard)
+    let value = rt.str(encoded)
+    if !mse_issue(mut rt,o,2) { fail html_error(mut rt,"InvalidStateError") }
+    let total = nm_get(rt,o,18)+span.2
+    nm_set(mut rt,o,18,total)
+    rt.set_hidden(o,17,value)
+}
+pub fn MediaSource_end_of_stream(mut rt: js.Runtime, this: Handle) fails { js.Throw } {
+    let o = mse_root(rt)
+    if !mse_valid(rt,o,10,this) || nm_get(rt,o,13) != 1 || !rt.hidden(o,11).is_object() || nm_get(rt,o,14) != 0 {
+        fail html_error(mut rt,"InvalidStateError")
+    }
+    if !mse_issue(mut rt,o,3) { fail html_error(mut rt,"InvalidStateError") }
+}
+// Object URLs are private to this document, and aren't added to the network
+// blob store. A revoked URL cannot attach; an existing attachment remains.
+pub fn URL_create_object_url_2(mut rt: js.Runtime, source: Handle) -> str fails { js.Throw } {
+    let o = mse_root(rt)
+    if !mse_valid(rt,o,10,source) || !rt.hidden(o,19).is_undefined() { fail html_error(mut rt,"NotSupportedError") }
+    let url = "blob:null/${fetch_nonce(mut rt.host)}"
+    let value = rt.str(url.clone())
+    rt.set_hidden(o,19,value)
+    url
+}
+priv fn mse_revoke_url(mut rt: js.Runtime, url: str) {
+    let o = mse_root(rt)
+    if o.is_object() && !rt.hidden(o,19).is_undefined() && rt.to_utf8(rt.hidden(o,19)) == url {
+        rt.set_hidden(o,19,js.UNDEFINED)
+    }
+}
+priv fn mse_attach(mut rt: js.Runtime, node: base.NodeId) -> bool {
+    let o = mse_root(rt)
+    if !o.is_object() || !rt.hidden(o,10).is_object() || rt.hidden(o,19).is_undefined() { return false }
+    let url = rt.to_utf8(rt.hidden(o,19))
+    if attr_or_empty(rt.host.doc,node,base.atom.SRC) != url { return false }
+    if nm_get(rt,o,13) != 0 || nm_get(rt,o,14) != 0 { return true }
+    let i = media_ix(mut rt.host,node)
+    rt.host.html_api.media[i].generation += 1
+    rt.host.html_api.media[i].duration = std.f64.NAN
+    rt.host.html_api.media[i].time = 0.0
+    rt.host.html_api.media[i].url = url
+    rt.host.html_api.media[i].network = 2
+    native_media_reset(mut rt,i)
+    let _ = mse_issue(mut rt,o,1)
+    true
+}
+pub fn native_mse_take(mut rt: js.Runtime) -> Option<NativeMediaRequest> {
+    let o = mse_root(rt)
+    if !o.is_object() || nm_get(rt,o,14) == 0 || nm_get(rt,o,15) != 0 { return .None }
+    let i = nm_get(rt,o,1).to_u32()
+    if !native_media_for(rt,i).is_object() { return .None }
+    let op = nm_get(rt,o,14)
+    nm_set(mut rt,o,15,1)
+    let data = if op == 2 { rt.to_utf8(rt.hidden(o,17)) } else { "" }
+    if op == 2 {
+        let target = unwrap(rt,rt.hidden(o,11))
+        let _ = fire_event(mut rt,target,"updatestart",false,false,false)
+    }
+    .Some(NativeMediaRequest { generation:nm_get(rt,o,2),serial:nm_get(rt,o,16),op:if op == 1 {"attach"} else if op == 2 {"append"} else {"end"},target:0.0,data })
+}
+pub fn native_mse_ack(mut rt: js.Runtime, generation: u64, serial: u64, ok: bool, wav: str) -> bool {
+    let o = mse_root(rt)
+    if !o.is_object() || nm_get(rt,o,2) != generation || nm_get(rt,o,16) != serial ||
+        nm_get(rt,o,14) == 0 || nm_get(rt,o,15) != 1 { return false }
+    let i = nm_get(rt,o,1).to_u32()
+    if !native_media_for(rt,i).is_object() { return false }
+    let op = nm_get(rt,o,14)
+    if ok && op == 3 {
+        // Only final clear PCM provided by the trusted local test host.
+        // R14's existing verified audio path takes responsibility for it.
+        if wav.len() > 5_592_408 { return false }
+        let decoded = std.enc.base64_decode_vec(wav,.Standard) catch { _ => return false }
+        let .Some(info) = pcm_wav_metadata(decoded) else { return false }
+        rt.host.html_api.media[i].duration = info.duration
+        rt.host.html_api.media[i].network = 1
+        rt.host.html_api.media[i].url = "data:audio/wav;base64,$wav"
+    } else if !wav.is_empty() { return false }
+    nm_set(mut rt,o,14,0)
+    nm_set(mut rt,o,15,0)
+    rt.set_hidden(o,17,js.UNDEFINED)
+    if !ok {
+        nm_set(mut rt,o,13,3)
+        rt.host.html_api.media[i].network = 3
+        if op == 2 {
+            let target = unwrap(rt,rt.hidden(o,11))
+            let _ = fire_event(mut rt,target,"error",false,false,false)
+            let _ = fire_event(mut rt,target,"updateend",false,false,false)
+        }
+        return true
+    }
+    if op == 1 {
+        nm_set(mut rt,o,13,1)
+        let target = unwrap(rt,rt.hidden(o,10))
+        let _ = fire_event(mut rt,target,"sourceopen",false,false,false)
+    } else if op == 2 {
+        let target = unwrap(rt,rt.hidden(o,11))
+        let _ = fire_event(mut rt,target,"update",false,false,false)
+        let _ = fire_event(mut rt,target,"updateend",false,false,false)
+    } else {
+        nm_set(mut rt,o,13,2)
+        let target = unwrap(rt,rt.hidden(o,10))
+        let _ = fire_event(mut rt,target,"sourceended",false,false,false)
+    }
+    true
+}

@@ -1,0 +1,24 @@
+// Bounded clear AAC test transport. Off unless the private host opts in.
+[Exposed=Window, Store=EventTarget]
+interface MediaSource : EventTarget {
+  constructor();
+  static boolean isTypeSupported(DOMString type);
+  readonly attribute DOMString readyState;
+  readonly attribute SourceBufferList sourceBuffers;
+  SourceBuffer addSourceBuffer(DOMString type);
+  undefined endOfStream();
+};
+[Exposed=Window, Store=EventTarget]
+interface SourceBuffer : EventTarget {
+  readonly attribute boolean updating;
+  undefined appendBuffer(BufferSource data);
+  attribute EventHandler onupdatestart;
+  attribute EventHandler onupdate;
+  attribute EventHandler onupdateend;
+  attribute EventHandler onerror;
+};
+[Exposed=Window, Store=EventTarget]
+interface SourceBufferList : EventTarget {
+  readonly attribute unsigned long length;
+  getter SourceBuffer? item(unsigned long index);
+};
