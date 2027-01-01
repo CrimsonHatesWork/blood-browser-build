@@ -9,3 +9,10 @@ protected content. The source is a generated four-second silence fixture.
 No decoded audio is saved. This is not a general player or MSE implementation.
 A future supported audio pipeline must negotiate format, buffering, clock,
 seek and cancellation, and pass PCM to a playback sink.
+
+R14 adds a native ALSA null sink for decoded synthetic silence. After
+checking each decoded frame for sample format, range and silence, the
+probe submits the actual PCM frames and drains ALSA. It checks that every
+decoded sample was accepted by the sink. Physical audio hardware and
+real-time clock are still not tested. Neither files nor arbitrary output
+devices are supported by this fixture mode.

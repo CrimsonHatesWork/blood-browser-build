@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <alsa/asoundlib.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/mem.h>
@@ -15,7 +17,7 @@
 #define LIMIT (8u * 1024u * 1024u)
 #define FRAME_LIMIT (48000u * 10u)
 typedef struct { size_t read; } Input;
-typedef struct { uint64_t samples, frames; double peak; } Stats;
+typedef struct { uint64_t samples, frames, output_frames; double peak; snd_pcm_t *sink; } Stats;
 
 static int deny_open(AVFormatContext *s, AVIOContext **pb, const char *url, int flags, AVDictionary **options) {
     (void)s; (void)pb; (void)url; (void)flags; (void)options;
@@ -35,6 +37,24 @@ static int input_read(void *opaque, uint8_t *buf, int size) {
 
 // Only the known 48 kHz mono, float-planar synthetic fixture is supported.
 // In a real player a bounded PCM sink would replace this stats callback.
+static int write_silence_fixture(Stats *stats, const float *pcm, int count) {
+    if (!stats->sink) return 0;
+    // The test sink is restricted to the ALSA null plugin. Never write to
+    // devices or files specified by a web page or persist decoded samples.
+    int offset = 0, retries = 0;
+    while (offset < count) {
+        snd_pcm_sframes_t n = snd_pcm_writei(stats->sink, pcm + offset, (snd_pcm_uframes_t)(count-offset));
+        if (n <= 0) {
+            if (++retries > 3 || n == 0 || snd_pcm_recover(stats->sink,(int)n,1) < 0)
+                return AVERROR(EIO);
+            continue;
+        }
+        offset += (int)n;
+        stats->output_frames += (uint64_t)n;
+        retries = 0;
+    }
+    return 0;
+}
 static int drain(AVCodecContext *decoder, AVFrame *frame, Stats *stats) {
     for (;;) {
         int r = avcodec_receive_frame(decoder, frame);
@@ -53,13 +73,19 @@ static int drain(AVCodecContext *decoder, AVFrame *frame, Stats *stats) {
             if (!isfinite(a)) { av_frame_unref(frame); return AVERROR_INVALIDDATA; }
             if (a > stats->peak) stats->peak = a;
         }
+        if (stats->peak > 0.00001 || write_silence_fixture(stats,pcm,frame->nb_samples) < 0) {
+            av_frame_unref(frame);
+            return AVERROR_INVALIDDATA;
+        }
         stats->samples += (uint64_t)frame->nb_samples;
         stats->frames++;
         av_frame_unref(frame);
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    const int output = argc==2 && strcmp(argv[1],"--alsa-null")==0;
+    if (argc != 1 && !output) return 2;
     Input input = {0};
     Stats stats = {0};
     int result = 1;
@@ -70,6 +96,9 @@ int main(void) {
     AVPacket *packet = av_packet_alloc();
     AVFrame *frame = av_frame_alloc();
     if (!format || !io || !packet || !frame) goto done;
+    if (output && (snd_pcm_open(&stats.sink,"null",SND_PCM_STREAM_PLAYBACK,0)<0 ||
+        snd_pcm_set_params(stats.sink,SND_PCM_FORMAT_FLOAT_LE,SND_PCM_ACCESS_RW_INTERLEAVED,1,48000,1,50000)<0))
+        goto done;
     format->pb = io;
     format->io_open = deny_open;
     format->flags |= AVFMT_FLAG_CUSTOM_IO;
@@ -103,10 +132,13 @@ int main(void) {
         drain(decoder, frame, &stats) != AVERROR_EOF) goto done;
     // 4 seconds with at most two AAC frame lengths of encoder padding.
     if (stats.samples < 192000 || stats.samples > 194048 || stats.peak > 0.00001) goto done;
-    printf("{\"syntheticAacDecoded\":true,\"rate\":48000,\"channels\":1,\"samples\":%llu,\"frames\":%llu,\"peak\":%.8f,\"protectedPlayback\":false}\n",
-           (unsigned long long)stats.samples,(unsigned long long)stats.frames,stats.peak);
+    if (output && (stats.output_frames != stats.samples || snd_pcm_drain(stats.sink)<0)) goto done;
+    printf("{\"syntheticAacDecoded\":true,\"rate\":48000,\"channels\":1,\"samples\":%llu,\"frames\":%llu,\"peak\":%.8f,\"alsaNullFrames\":%llu,\"protectedPlayback\":false}\n",
+           (unsigned long long)stats.samples,(unsigned long long)stats.frames,stats.peak,
+           (unsigned long long)stats.output_frames);
     result = 0;
 done:
+    if (stats.sink) snd_pcm_close(stats.sink);
     av_packet_free(&packet);
     av_frame_free(&frame);
     avcodec_free_context(&decoder);
