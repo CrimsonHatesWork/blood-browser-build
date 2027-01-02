@@ -1,0 +1,322 @@
+/// Private temporary EME transport. The provider is a separate, trusted host.
+/// Never exposes support by default; no page can enable this transport.
+/// Handles only one session in a disposable blank document.
+namespace web
+
+// hidden slots: document opens, external epoch, system, access, keys, session,
+// phase, pending operation, taken, serial, pending promise, outgoing payload,
+// closed promise, actual session ID, status map, opaque key ID, attached node,
+// negotiated content type. All values are private and rooted.
+priv fn eme_root(rt: js.Runtime) -> js.Value {
+    let packed = rt.host.html_api.native_eme_probe
+    if packed == 0 || rt.host.doc.url != "about:blank" { return js.UNDEFINED }
+    let root = js.Root { ix: packed.to_u32(), heap: (packed >> 32).to_u32() }
+    if root.heap == 0 || !rt.owns(root) { return js.UNDEFINED }
+    let o = rt.rooted(root)
+    if !o.is_object() || rt.hidden(o,0).as_num() != rt.host.view.scripts.opens.to_u64().to_f64() { return js.UNDEFINED }
+    o
+}
+priv fn eme_n(rt: js.Runtime, o: js.Value, i: u32) -> u64 { rt.hidden(o,i).as_num().to_u64() }
+priv fn eme_set(mut rt: js.Runtime, o: js.Value, i: u32, n: u64) { rt.set_hidden(o,i,js.Value.uint(n)) }
+pub fn native_eme_enable(mut rt: js.Runtime, epoch: u64, system: str) -> bool {
+    if rt.host.doc.url != "about:blank" || rt.host.html_api.native_eme_probe != 0 || rt.serial == 0 || epoch == 0 { return false }
+    if system != "org.slipmat.fixture" && system != "com.widevine.alpha" { return false }
+    let o = rt.new_object_with(js.NULL,js.CLASS_OBJECT,18)
+    let root = rt.root(o)
+    rt.host.html_api.native_eme_probe = (root.heap.to_u64() << 32) | root.ix.to_u64()
+    for i in 0u32..18u32 { rt.set_hidden(o,i,js.UNDEFINED) }
+    let opens = rt.host.view.scripts.opens.to_u64()
+    eme_set(mut rt,o,0,opens)
+    eme_set(mut rt,o,1,epoch)
+    for i in 6u32..10u32 { eme_set(mut rt,o,i,0) }
+    eme_set(mut rt,o,16,NO_SLOT.to_u64())
+    let v = rt.str(base.own(system))
+    rt.set_hidden(o,2,v)
+    true
+}
+priv fn eme_valid(rt: js.Runtime, o: js.Value, slot: u32, h: Handle) -> bool {
+    o.is_object() && rt.hidden(o,slot).is_object() && unwrap(rt,rt.hidden(o,slot)).ix == h.ix
+}
+priv fn eme_array(rt: js.Runtime, v: js.Value) -> bool { v.is_object() && rt.class_of(v) == js.CLASS_ARRAY }
+priv fn eme_single(mut rt: js.Runtime, v: js.Value, text: str) -> bool {
+    if !eme_array(rt,v) || rt.array_len(v.ix()) != 1 { return false }
+    let x = rt.get(v,js.Key.index(0)) ?? js.UNDEFINED
+    x.is_string() && rt.to_utf8(x) == text
+}
+priv fn eme_optional(mut rt: js.Runtime, v: js.Value, name: str, text: str) -> bool {
+    let x = rt.get_str(v,name) ?? js.UNDEFINED
+    x.is_undefined() || (x.is_string() && rt.to_utf8(x) == text)
+}
+priv fn eme_config(mut rt: js.Runtime, c: js.Value) -> str {
+    let data = rt.get_str(c,"initDataTypes") ?? js.UNDEFINED
+    let sessions = rt.get_str(c,"sessionTypes") ?? js.UNDEFINED
+    let video = rt.get_str(c,"videoCapabilities") ?? js.UNDEFINED
+    let audio = rt.get_str(c,"audioCapabilities") ?? js.UNDEFINED
+    if !eme_single(mut rt,data,"cenc") || (!sessions.is_undefined() && !eme_single(mut rt,sessions,"temporary")) ||
+        (!video.is_undefined() && (!eme_array(rt,video) || rt.array_len(video.ix()) != 0)) ||
+        !eme_optional(mut rt,c,"distinctiveIdentifier","not-allowed") ||
+        !eme_optional(mut rt,c,"persistentState","not-allowed") ||
+        !eme_array(rt,audio) || rt.array_len(audio.ix()) != 1 { return "" }
+    let cap = rt.get(audio,js.Key.index(0)) ?? js.UNDEFINED
+    if !cap.is_object() || !eme_optional(mut rt,cap,"robustness","") || !eme_optional(mut rt,cap,"encryptionScheme","cenc") { return "" }
+    let t = rt.get_str(cap,"contentType") ?? js.UNDEFINED
+    if !t.is_string() { return "" }
+    let text = rt.to_utf8(t)
+    if text == "audio/mp4; codecs=\"mp4a.40.2\"" || text == "audio/mp4;codecs=mp4a.40.2" { text } else { "" }
+}
+priv fn eme_new(mut rt: js.Runtime, o: js.Value, slot: u32, cls: u16) -> Handle {
+    let h = rt.host.slots.event_target.add(EventTarget {},cls)
+    let v = wrap_event_target(mut rt,h)
+    rt.set_hidden(o,slot,v)
+    h
+}
+priv fn eme_access(mut rt: js.Runtime, system: str, configs: Vec<js.Value>) -> js.Value fails { js.Throw } {
+    let o = eme_root(rt)
+    if !o.is_object() || system != rt.to_utf8(rt.hidden(o,2)) || rt.hidden(o,3).is_object() || configs.len() > 16 {
+        fail win_error(mut rt,"NotSupportedError","Unsupported keySystem or supportedConfigurations.")
+    }
+    let selected = ""
+    for c in configs { let t = eme_config(mut rt,c); if !t.is_empty() { selected = t; break } }
+    if selected.is_empty() { fail win_error(mut rt,"NotSupportedError","Unsupported keySystem or supportedConfigurations.") }
+    let t = rt.str(selected)
+    rt.set_hidden(o,17,t)
+    let _ = eme_new(mut rt,o,3,CLS_MEDIA_KEY_SYSTEM_ACCESS)
+    let p = rt.new_promise()
+    let value = rt.hidden(o,3)
+    rt.resolve(p,value)
+    p
+}
+pub fn MediaKeySystemAccess_key_system(rt: js.Runtime, this: Handle) -> str {
+    let o = eme_root(rt)
+    if eme_valid(rt,o,3,this) { rt.to_utf8(rt.hidden(o,2)) } else { "" }
+}
+pub fn MediaKeySystemAccess_get_configuration(mut rt: js.Runtime, this: Handle) -> js.Value fails { js.Throw } {
+    let o = eme_root(rt)
+    if !eme_valid(rt,o,3,this) { fail html_error(mut rt,"InvalidStateError") }
+    let c = rt.new_object()
+    let cap = rt.new_object()
+    let content = rt.hidden(o,17)
+    win_put(mut rt,cap,"contentType",content)
+    let empty = rt.str("")
+    let cenc = rt.str("cenc")
+    let temporary = rt.str("temporary")
+    let deny = rt.str("not-allowed")
+    win_put(mut rt,cap,"robustness",empty)
+    win_put(mut rt,cap,"encryptionScheme",cenc)
+    let a = web.bind.array(mut rt,[cap],false)
+    let video = web.bind.array(mut rt,[],false)
+    let d = web.bind.array(mut rt,[cenc],false)
+    let s = web.bind.array(mut rt,[temporary],false)
+    win_put(mut rt,c,"audioCapabilities",a)
+    win_put(mut rt,c,"videoCapabilities",video)
+    win_put(mut rt,c,"initDataTypes",d)
+    win_put(mut rt,c,"sessionTypes",s)
+    win_put(mut rt,c,"distinctiveIdentifier",deny)
+    win_put(mut rt,c,"persistentState",deny)
+    c
+}
+pub fn MediaKeySystemAccess_create_media_keys(mut rt: js.Runtime,this: Handle) -> js.Value fails { js.Throw } {
+    let o = eme_root(rt)
+    if !eme_valid(rt,o,3,this) || rt.hidden(o,4).is_object() { fail html_error(mut rt,"InvalidStateError") }
+    let _ = eme_new(mut rt,o,4,CLS_MEDIA_KEYS)
+    let p = rt.new_promise()
+    let value = rt.hidden(o,4)
+    rt.resolve(p,value)
+    p
+}
+pub fn MediaKeys_create_session(mut rt: js.Runtime,this: Handle, kind: str) -> Handle fails { js.Throw } {
+    let o = eme_root(rt)
+    if !eme_valid(rt,o,4,this) || rt.hidden(o,5).is_object() { fail html_error(mut rt,"InvalidStateError") }
+    if kind != "temporary" { fail html_error(mut rt,"NotSupportedError") }
+    let h = eme_new(mut rt,o,5,CLS_MEDIA_KEY_SESSION)
+    let _ = eme_new(mut rt,o,14,CLS_MEDIA_KEY_STATUS_MAP)
+    let p = rt.new_promise()
+    rt.set_hidden(o,12,p)
+    h
+}
+pub fn MediaKeys_set_server_certificate(mut rt: js.Runtime,this: Handle, cert: js.Value) -> js.Value fails { js.Throw } {
+    let o = eme_root(rt)
+    if !eme_valid(rt,o,4,this) { fail html_error(mut rt,"InvalidStateError") }
+    // The fixture provider does not support application server certificates.
+    fail html_error(mut rt,"NotSupportedError")
+}
+priv fn eme_issue(mut rt: js.Runtime,o: js.Value,op: u64,data: str) -> js.Value fails { js.Throw } {
+    let serial = eme_n(rt,o,9)
+    if eme_n(rt,o,7) != 0 || serial >= 9007199254740991 { fail html_error(mut rt,"InvalidStateError") }
+    let p = rt.new_promise()
+    let encoded = rt.str(base.own(data))
+    rt.set_hidden(o,10,p)
+    rt.set_hidden(o,11,encoded)
+    eme_set(mut rt,o,9,serial+1)
+    eme_set(mut rt,o,7,op)
+    eme_set(mut rt,o,8,0)
+    p
+}
+priv fn eme_encode(mut rt: js.Runtime,data: js.Value,limit: u64) -> str fails { js.Throw } {
+    let .Some(span) = rt.buffer_span(data) else { fail rt.type_error("Expected BufferSource") }
+    if span.2 == 0 || span.2 > limit { fail rt.type_error("Invalid buffer length") }
+    std.enc.base64_str(rt.buffers[span.0].view_of()[span.1..span.1+span.2],.Standard)
+}
+pub fn MediaKeySession_generate_request(mut rt: js.Runtime,this: Handle,kind: str,data: js.Value) -> js.Value fails { js.Throw } {
+    let o = eme_root(rt)
+    if !eme_valid(rt,o,5,this) || eme_n(rt,o,6) != 0 { fail html_error(mut rt,"InvalidStateError") }
+    if kind != "cenc" { fail html_error(mut rt,"NotSupportedError") }
+    let encoded = eme_encode(mut rt,data,65536)?
+    eme_issue(mut rt,o,1,encoded)?
+}
+pub fn MediaKeySession_update(mut rt: js.Runtime,this: Handle,data: js.Value) -> js.Value fails { js.Throw } {
+    let o = eme_root(rt)
+    if !eme_valid(rt,o,5,this) || eme_n(rt,o,6) != 1 { fail html_error(mut rt,"InvalidStateError") }
+    let encoded = eme_encode(mut rt,data,524288)?
+    eme_issue(mut rt,o,2,encoded)?
+}
+pub fn MediaKeySession_close(mut rt: js.Runtime,this: Handle) -> js.Value fails { js.Throw } {
+    let o = eme_root(rt)
+    if !eme_valid(rt,o,5,this) { fail html_error(mut rt,"InvalidStateError") }
+    if eme_n(rt,o,6) == 3 { let p = rt.new_promise();rt.resolve(p,js.UNDEFINED);return p }
+    if eme_n(rt,o,6) != 1 && eme_n(rt,o,6) != 2 { fail html_error(mut rt,"InvalidStateError") }
+    eme_issue(mut rt,o,3,"")?
+}
+pub fn MediaKeySession_load(mut rt: js.Runtime,this: Handle,id: str) -> js.Value fails { js.Throw } {
+    fail html_error(mut rt,"NotSupportedError")
+}
+pub fn MediaKeySession_remove(mut rt: js.Runtime,this: Handle) -> js.Value fails { js.Throw } {
+    fail html_error(mut rt,"NotSupportedError")
+}
+pub fn MediaKeySession_session_id(rt: js.Runtime,this: Handle) -> str {
+    let o = eme_root(rt)
+    if eme_valid(rt,o,5,this) && rt.hidden(o,13).is_string() { rt.to_utf8(rt.hidden(o,13)) } else { "" }
+}
+pub fn MediaKeySession_expiration() -> f64 { std.f64.NAN }
+pub fn MediaKeySession_closed(rt: js.Runtime,this: Handle) -> js.Value {
+    let o = eme_root(rt)
+    if eme_valid(rt,o,5,this) { rt.hidden(o,12) } else { js.UNDEFINED }
+}
+pub fn MediaKeySession_key_statuses(rt: js.Runtime,this: Handle) -> Handle {
+    let o = eme_root(rt)
+    if eme_valid(rt,o,5,this) { Handle { ix: unwrap(rt,rt.hidden(o,14)).ix } } else { NO_HANDLE }
+}
+pub fn MediaKeyStatusMap_size(rt: js.Runtime,this: Handle) -> u32 {
+    let o = eme_root(rt)
+    if eme_valid(rt,o,14,this) && rt.hidden(o,15).is_string() { 1 } else { 0 }
+}
+pub fn MediaKeyStatusMap_has(mut rt: js.Runtime,this: Handle,key: js.Value) -> bool {
+    let o = eme_root(rt)
+    if MediaKeyStatusMap_size(rt,this) == 0 { return false }
+    let encoded = eme_encode(mut rt,key,256) catch { _ => return false }
+    encoded == rt.to_utf8(rt.hidden(o,15))
+}
+pub fn MediaKeyStatusMap_get(mut rt: js.Runtime,this: Handle,key: js.Value) -> js.Value {
+    if MediaKeyStatusMap_has(mut rt,this,key) { rt.str("usable") } else { js.UNDEFINED }
+}
+pub fn MediaKeyMessageEvent_message_type(mut rt: js.Runtime,this: Handle) -> js.Value { field_or(mut rt,this,"messageType",js.EMPTY_STRING) }
+pub fn MediaKeyMessageEvent_message(mut rt: js.Runtime,this: Handle) -> js.Value { field_or(mut rt,this,"message",js.NULL) }
+pub fn MediaEncryptedEvent_init_data_type(mut rt: js.Runtime,this: Handle) -> js.Value { field_or(mut rt,this,"initDataType",js.EMPTY_STRING) }
+pub fn MediaEncryptedEvent_init_data(mut rt: js.Runtime,this: Handle) -> js.Value { field_or(mut rt,this,"initData",js.NULL) }
+
+pub struct NativeEmeRequest {
+    pub epoch: u64
+    pub serial: u64
+    pub op: str
+    pub data: str
+}
+pub fn native_eme_take(mut rt: js.Runtime) -> Option<NativeEmeRequest> {
+    let o = eme_root(rt)
+    if !o.is_object() || eme_n(rt,o,7) == 0 || eme_n(rt,o,8) != 0 { return .None }
+    let op = eme_n(rt,o,7)
+    eme_set(mut rt,o,8,1)
+    .Some(NativeEmeRequest { epoch:eme_n(rt,o,1),serial:eme_n(rt,o,9),op:if op == 1 {"generate"} else if op == 2 {"update"} else {"close"},data:rt.to_utf8(rt.hidden(o,11)) })
+}
+pub fn native_eme_ack(mut rt: js.Runtime,epoch: u64,serial: u64,ok: bool,session: str,data: str,key: str) -> bool {
+    let o = eme_root(rt)
+    if !o.is_object() || eme_n(rt,o,1) != epoch || eme_n(rt,o,9) != serial || eme_n(rt,o,8) != 1 || eme_n(rt,o,7) == 0 { return false }
+    let op = eme_n(rt,o,7)
+    let target = unwrap(rt,rt.hidden(o,5))
+    let p = rt.hidden(o,10)
+    let message = js.UNDEFINED
+    if ok && op == 1 {
+        if session.is_empty() || session.len() > 256 || data.len() > 1398104 || data.is_empty() || !key.is_empty() { return false }
+        let bytes = std.enc.base64_decode_vec(data,.Standard) catch { _ => return false }
+        if bytes.is_empty() || bytes.len() > 1048576 { return false }
+        message = js.platform_buffer(mut rt,bytes) catch { _ => return false }
+    } else if ok && op == 2 {
+        if !data.is_empty() || !session.is_empty() || key.len() > 344 { return false }
+        if !key.is_empty() {
+            let bytes = std.enc.base64_decode_vec(key,.Standard) catch { _ => return false }
+            if bytes.is_empty() || bytes.len() > 256 || rt.to_utf8(rt.hidden(o,2)) != "com.widevine.alpha" { return false }
+        }
+    } else if !session.is_empty() || !data.is_empty() || !key.is_empty() { return false }
+    eme_set(mut rt,o,7,0)
+    eme_set(mut rt,o,8,0)
+    rt.set_hidden(o,10,js.UNDEFINED)
+    rt.set_hidden(o,11,js.UNDEFINED)
+    if !ok {
+        let e = html_error(mut rt,"OperationError")
+        rt.reject(p,e.v)
+        return true
+    }
+    if op == 1 {
+        let id = rt.str(base.own(session))
+        rt.set_hidden(o,13,id)
+        eme_set(mut rt,o,6,1)
+        rt.resolve(p,js.UNDEFINED)
+        let h = new_event(mut rt,CLS_MEDIA_KEY_MESSAGE_EVENT,"message",EventInit {})
+        let kind = rt.str("license-request")
+        event_field(mut rt,h,"messageType",kind)
+        event_field(mut rt,h,"message",message)
+        let _ = dispatch_event(mut rt,target,h,true)
+    } else if op == 2 {
+        eme_set(mut rt,o,6,2)
+        if !key.is_empty() { let k = rt.str(base.own(key));rt.set_hidden(o,15,k) }
+        rt.resolve(p,js.UNDEFINED)
+        let _ = fire_event(mut rt,target,"keystatuseschange",false,false,false)
+    } else {
+        eme_set(mut rt,o,6,3)
+        rt.set_hidden(o,15,js.UNDEFINED)
+        rt.resolve(p,js.UNDEFINED)
+        let reason = rt.str("closed-by-application")
+        let closed = rt.hidden(o,12)
+        rt.resolve(closed,reason)
+        let _ = fire_event(mut rt,target,"keystatuseschange",false,false,false)
+    }
+    true
+}
+priv fn eme_media_keys(mut rt: js.Runtime,node: base.NodeId) -> js.Value {
+    let o = eme_root(rt)
+    if !o.is_object() || !rt.hidden(o,4).is_object() { return js.NULL }
+    let i = media_ix(mut rt.host,node)
+    if eme_n(rt,o,16) == i.to_u64() { rt.hidden(o,4) } else { js.NULL }
+}
+priv fn eme_set_media_keys(mut rt: js.Runtime,node: base.NodeId,keys: js.Value) -> js.Value fails { js.Throw } {
+    let o = eme_root(rt)
+    if !o.is_object() {
+        if keys.is_nullish() { return js.UNDEFINED }
+        fail rt.type_error("parameter 1 is not of type 'MediaKeys'.")
+    }
+    let i = media_ix(mut rt.host,node)
+    let attached = eme_n(rt,o,16)
+    if keys.is_nullish() {
+        if attached == i.to_u64() { eme_set(mut rt,o,16,NO_SLOT.to_u64()) }
+        return js.UNDEFINED
+    }
+    if keys != rt.hidden(o,4) || !keys.is_object() { fail rt.type_error("parameter 1 is not of type 'MediaKeys'.") }
+    if attached != NO_SLOT.to_u64() && attached != i.to_u64() { fail html_error(mut rt,"QuotaExceededError") }
+    eme_set(mut rt,o,16,i.to_u64())
+    js.UNDEFINED
+}
+pub fn native_eme_encrypted(mut rt: js.Runtime,epoch: u64,data: str) -> bool {
+    let o = eme_root(rt)
+    if !o.is_object() || eme_n(rt,o,1) != epoch || data.len() > 87384 { return false }
+    let i = eme_n(rt,o,16).to_u32()
+    if i >= rt.host.html_api.media.len() { return false }
+    let bytes = std.enc.base64_decode_vec(data,.Standard) catch { _ => return false }
+    if bytes.len() < 32 || bytes.len() > 65536 || bytes[4..8] != b"pssh" { return false }
+    let buffer = js.platform_buffer(mut rt,bytes) catch { _ => return false }
+    let h = new_event(mut rt,CLS_MEDIA_ENCRYPTED_EVENT,"encrypted",EventInit {})
+    let kind = rt.str("cenc")
+    event_field(mut rt,h,"initDataType",kind)
+    event_field(mut rt,h,"initData",buffer)
+    let node = rt.host.html_api.media[i].node
+    let _ = dispatch_event(mut rt,node_target(rt.host.doc,node),h,true)
+    true
+}
