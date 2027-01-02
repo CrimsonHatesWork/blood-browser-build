@@ -87,10 +87,10 @@ def main():
         c('emeAck',epoch=17,serial=r['serial'],ok=True)
         until('updated')
         assert j('sess.keyStatuses.size===0')
-        j("window.closed=false;window.closeDone=false;sess.closed.then(()=>closed=true);sess.close().then(()=>closeDone=true);true")
-        r=c('emeTake');assert r['op']=='close' and not j('closed')
+        j("window.emeSessionClosed=false;window.closeDone=false;sess.closed.then(()=>emeSessionClosed=true);sess.close().then(()=>closeDone=true);true")
+        r=c('emeTake');assert r['op']=='close' and not j('emeSessionClosed')
         c('emeAck',epoch=17,serial=r['serial'],ok=True)
-        until('closed && closeDone')
+        until('emeSessionClosed && closeDone')
         b.call('Page.navigate',{'url':'data:text/html,other'},b.sid)
         until("typeof window.sess==='undefined'")
         assert c('emeTake')=={}
