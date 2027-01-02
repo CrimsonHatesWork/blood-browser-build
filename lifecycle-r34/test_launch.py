@@ -1,5 +1,5 @@
 """Regression of existing Slipmat clear fixture protocol + R29 mode isolation."""
-import base64,io,json,os,pathlib,sys,wave
+import base64,io,json,os,pathlib,sys,wave,time
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent.parent/'native-eme-r27'))
 from test_eme import Browser
 
@@ -22,9 +22,15 @@ def main():
         with wave.open(buf,'wb') as f:
             f.setnchannels(1);f.setsampwidth(2);f.setframerate(48000);f.writeframes(bytes(48000*2))
         data=base64.b64encode(buf.getvalue()).decode()
-        j('window.a=new Audio('+json.dumps('data:audio/wav;base64,'+data)+');document.body.appendChild(a);a.load();true')
+        j('window.a=new Audio();document.body.appendChild(a);a.src='+json.dumps('data:audio/wav;base64,'+data)+';a.load();true')
         def take(op):
-            r=c('mediaTake');assert r['op']==op,r
+            deadline=time.monotonic()+5
+            while True:
+                r=c('mediaTake')
+                if r.get('op'):break
+                assert time.monotonic()<deadline,r
+                time.sleep(.02)
+            assert r['op']==op,r
             assert c('mediaTake')=={}
             return r
         def ack(r,state,t):
