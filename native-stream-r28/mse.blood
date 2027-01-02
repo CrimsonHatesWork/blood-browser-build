@@ -62,7 +62,7 @@ priv fn r28_issue(mut rt: js.Runtime,o: js.Value,op: u64) -> bool {
     eme_set(mut rt,o,26,0)
     true
 }
-priv fn r28_current(rt: js.Runtime,o: js.Value) -> bool {
+priv fn r28_current(mut rt: js.Runtime,o: js.Value) -> bool {
     if !o.is_object() || !rt.hidden(o,22).is_string() { return false }
     let i = eme_n(rt,o,16).to_u32()
     if i >= rt.host.html_api.media.len() || rt.host.html_api.media[i].generation != eme_n(rt,o,32) { return false }
@@ -75,7 +75,7 @@ pub fn SourceBuffer_updating(rt: js.Runtime,this: Handle) -> bool {
 }
 pub fn SourceBuffer_append_buffer(mut rt: js.Runtime,this: Handle,data: js.Value) fails { js.Throw } {
     let o = r28_root(rt)
-    if !eme_valid(rt,o,20,this) || !r28_current(rt,o) || eme_n(rt,o,24) != 1 || eme_n(rt,o,25) != 0 { fail html_error(mut rt,"InvalidStateError") }
+    if !eme_valid(rt,o,20,this) || !r28_current(mut rt,o) || eme_n(rt,o,24) != 1 || eme_n(rt,o,25) != 0 { fail html_error(mut rt,"InvalidStateError") }
     let .Some(span) = rt.buffer_span(data) else { fail rt.type_error("Expected a BufferSource") }
     if span.2 == 0 || span.2 > 65536 || span.2 > 65536 - eme_n(rt,o,30) { fail html_error(mut rt,"QuotaExceededError") }
     let encoded = std.enc.base64_str(rt.buffers[span.0].view_of()[span.1..span.1+span.2],.Standard)
@@ -86,7 +86,7 @@ pub fn SourceBuffer_append_buffer(mut rt: js.Runtime,this: Handle,data: js.Value
 }
 pub fn MediaSource_end_of_stream(mut rt: js.Runtime,this: Handle) fails { js.Throw } {
     let o = r28_root(rt)
-    if !eme_valid(rt,o,19,this) || !r28_current(rt,o) || eme_n(rt,o,24) != 1 || !rt.hidden(o,20).is_object() || eme_n(rt,o,30) == 0 || !r28_issue(mut rt,o,3) { fail html_error(mut rt,"InvalidStateError") }
+    if !eme_valid(rt,o,19,this) || !r28_current(mut rt,o) || eme_n(rt,o,24) != 1 || !rt.hidden(o,20).is_object() || eme_n(rt,o,30) == 0 || !r28_issue(mut rt,o,3) { fail html_error(mut rt,"InvalidStateError") }
 }
 pub fn URL_create_object_url_2(mut rt: js.Runtime,source: Handle) -> str fails { js.Throw } {
     let o = r28_root(rt)
@@ -107,7 +107,7 @@ priv fn r28_attach(mut rt: js.Runtime,node: base.NodeId) -> bool {
     if attr_or_empty(rt.host.doc,node,base.atom.SRC) != url { return false }
     let i = media_ix(mut rt.host,node)
     if eme_n(rt,o,16) != i.to_u64() { return false }
-    if r28_current(rt,o) && (eme_n(rt,o,24) != 0 || eme_n(rt,o,25) != 0) { return true }
+    if r28_current(mut rt,o) && (eme_n(rt,o,24) != 0 || eme_n(rt,o,25) != 0) { return true }
     if eme_n(rt,o,23) != 0 || eme_n(rt,o,24) != 0 || eme_n(rt,o,25) != 0 || eme_n(rt,o,32) != 0 { return false }
     rt.host.html_api.media[i].generation += 1
     rt.host.html_api.media[i].duration = std.f64.NAN
@@ -127,7 +127,7 @@ pub struct NativeStreamRequest {
 }
 pub fn native_stream_take(mut rt: js.Runtime) -> Option<NativeStreamRequest> {
     let o = r28_root(rt)
-    if !r28_current(rt,o) || eme_n(rt,o,25) == 0 || eme_n(rt,o,26) != 0 { return .None }
+    if !r28_current(mut rt,o) || eme_n(rt,o,25) == 0 || eme_n(rt,o,26) != 0 { return .None }
     let op = eme_n(rt,o,25)
     eme_set(mut rt,o,26,1)
     let data = if op == 2 { rt.to_utf8(rt.hidden(o,28)) } else { "" }
@@ -139,7 +139,7 @@ pub fn native_stream_take(mut rt: js.Runtime) -> Option<NativeStreamRequest> {
 }
 pub fn native_stream_ack(mut rt: js.Runtime,epoch: u64,serial: u64,ok: bool,accepted: u64,frames: u64) -> bool {
     let o = r28_root(rt)
-    if !r28_current(rt,o) || eme_n(rt,o,1) != epoch || eme_n(rt,o,27) != serial || eme_n(rt,o,26) != 1 || eme_n(rt,o,25) == 0 { return false }
+    if !r28_current(mut rt,o) || eme_n(rt,o,1) != epoch || eme_n(rt,o,27) != serial || eme_n(rt,o,26) != 1 || eme_n(rt,o,25) == 0 { return false }
     let op = eme_n(rt,o,25)
     let old = eme_n(rt,o,30)
     let old_frames = eme_n(rt,o,31)
