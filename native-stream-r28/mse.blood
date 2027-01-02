@@ -1,0 +1,183 @@
+/// R28: private one-track encrypted MSE transport, linked to the R27
+/// EME document. The host accepts only its generated test fixture.
+/// No decrypted bytes, samples, or keys are returned to the page.
+namespace web
+
+// EME hidden slots 18..32: enabled, source, buffer, list, URL, revoked,
+// ready state, operation, taken, serial, data, pending size, accepted bytes,
+// PCM frames, media generation.
+priv fn r28_root(rt: js.Runtime) -> js.Value {
+    let o = eme_root(rt)
+    if o.is_object() && eme_n(rt,o,18) == 1 { o } else { js.UNDEFINED }
+}
+pub fn native_stream_enable(mut rt: js.Runtime,epoch: u64) -> bool {
+    let o = eme_root(rt)
+    if !o.is_object() || eme_n(rt,o,1) != epoch || eme_n(rt,o,18) != 0 { return false }
+    eme_set(mut rt,o,18,1)
+    true
+}
+priv fn r28_type(t: str) -> bool {
+    t == "audio/mp4; codecs=\"mp4a.40.2\"" || t == "audio/mp4;codecs=mp4a.40.2"
+}
+pub fn MediaSource_is_type_supported(rt: js.Runtime,t: str) -> bool { r28_root(rt).is_object() && r28_type(t) }
+pub fn MediaSource_new(mut rt: js.Runtime) -> Handle fails { js.Throw } {
+    let o = r28_root(rt)
+    if !o.is_object() || rt.hidden(o,19).is_object() { fail html_error(mut rt,"NotSupportedError") }
+    let h = eme_new(mut rt,o,19,CLS_MEDIA_SOURCE)
+    let _ = eme_new(mut rt,o,21,CLS_SOURCE_BUFFER_LIST)
+    h
+}
+pub fn MediaSource_ready_state(rt: js.Runtime,this: Handle) -> str {
+    let o = r28_root(rt)
+    if !eme_valid(rt,o,19,this) { return "closed" }
+    let state = eme_n(rt,o,24)
+    if state == 1 { "open" } else if state == 2 { "ended" } else { "closed" }
+}
+pub fn MediaSource_source_buffers(rt: js.Runtime,this: Handle) -> Handle {
+    let o = r28_root(rt)
+    if !eme_valid(rt,o,19,this) { return NO_HANDLE }
+    Handle { ix: unwrap(rt,rt.hidden(o,21)).ix }
+}
+pub fn SourceBufferList_length(rt: js.Runtime,this: Handle) -> u32 {
+    let o = r28_root(rt)
+    if eme_valid(rt,o,21,this) && rt.hidden(o,20).is_object() { 1 } else { 0 }
+}
+pub fn SourceBufferList_item(rt: js.Runtime,this: Handle,i: u32) -> Handle {
+    let o = r28_root(rt)
+    if i != 0 || SourceBufferList_length(rt,this) == 0 { return NO_HANDLE }
+    Handle { ix: unwrap(rt,rt.hidden(o,20)).ix }
+}
+pub fn MediaSource_add_source_buffer(mut rt: js.Runtime,this: Handle,t: str) -> Handle fails { js.Throw } {
+    let o = r28_root(rt)
+    if !eme_valid(rt,o,19,this) || eme_n(rt,o,24) != 1 { fail html_error(mut rt,"InvalidStateError") }
+    if !r28_type(t) { fail html_error(mut rt,"NotSupportedError") }
+    if rt.hidden(o,20).is_object() { fail html_error(mut rt,"QuotaExceededError") }
+    eme_new(mut rt,o,20,CLS_SOURCE_BUFFER)
+}
+priv fn r28_issue(mut rt: js.Runtime,o: js.Value,op: u64) -> bool {
+    let serial = eme_n(rt,o,27)
+    if eme_n(rt,o,25) != 0 || serial >= 9007199254740991 { return false }
+    eme_set(mut rt,o,27,serial+1)
+    eme_set(mut rt,o,25,op)
+    eme_set(mut rt,o,26,0)
+    true
+}
+priv fn r28_current(rt: js.Runtime,o: js.Value) -> bool {
+    if !o.is_object() || !rt.hidden(o,22).is_string() { return false }
+    let i = eme_n(rt,o,16).to_u32()
+    if i >= rt.host.html_api.media.len() || rt.host.html_api.media[i].generation != eme_n(rt,o,32) { return false }
+    let node = rt.host.html_api.media[i].node
+    attr_or_empty(rt.host.doc,node,base.atom.SRC) == rt.to_utf8(rt.hidden(o,22))
+}
+pub fn SourceBuffer_updating(rt: js.Runtime,this: Handle) -> bool {
+    let o = r28_root(rt)
+    eme_valid(rt,o,20,this) && eme_n(rt,o,25) == 2
+}
+pub fn SourceBuffer_append_buffer(mut rt: js.Runtime,this: Handle,data: js.Value) fails { js.Throw } {
+    let o = r28_root(rt)
+    if !eme_valid(rt,o,20,this) || !r28_current(rt,o) || eme_n(rt,o,24) != 1 || eme_n(rt,o,25) != 0 { fail html_error(mut rt,"InvalidStateError") }
+    let .Some(span) = rt.buffer_span(data) else { fail rt.type_error("Expected a BufferSource") }
+    if span.2 == 0 || span.2 > 65536 || span.2 > 65536 - eme_n(rt,o,30) { fail html_error(mut rt,"QuotaExceededError") }
+    let encoded = std.enc.base64_str(rt.buffers[span.0].view_of()[span.1..span.1+span.2],.Standard)
+    let val = rt.str(encoded)
+    if !r28_issue(mut rt,o,2) { fail html_error(mut rt,"InvalidStateError") }
+    rt.set_hidden(o,28,val)
+    eme_set(mut rt,o,29,span.2)
+}
+pub fn MediaSource_end_of_stream(mut rt: js.Runtime,this: Handle) fails { js.Throw } {
+    let o = r28_root(rt)
+    if !eme_valid(rt,o,19,this) || !r28_current(rt,o) || eme_n(rt,o,24) != 1 || !rt.hidden(o,20).is_object() || eme_n(rt,o,30) == 0 || !r28_issue(mut rt,o,3) { fail html_error(mut rt,"InvalidStateError") }
+}
+pub fn URL_create_object_url_2(mut rt: js.Runtime,source: Handle) -> str fails { js.Throw } {
+    let o = r28_root(rt)
+    if !eme_valid(rt,o,19,source) || rt.hidden(o,22).is_string() { fail html_error(mut rt,"NotSupportedError") }
+    let url = "blob:null/${fetch_nonce(mut rt.host)}"
+    let v = rt.str(url.clone())
+    rt.set_hidden(o,22,v)
+    url
+}
+priv fn r28_revoke(mut rt: js.Runtime,url: str) {
+    let o = r28_root(rt)
+    if o.is_object() && rt.hidden(o,22).is_string() && rt.to_utf8(rt.hidden(o,22)) == url { eme_set(mut rt,o,23,1) }
+}
+priv fn r28_attach(mut rt: js.Runtime,node: base.NodeId) -> bool {
+    let o = r28_root(rt)
+    if !o.is_object() || !rt.hidden(o,19).is_object() || !rt.hidden(o,22).is_string() { return false }
+    let url = rt.to_utf8(rt.hidden(o,22))
+    if attr_or_empty(rt.host.doc,node,base.atom.SRC) != url { return false }
+    let i = media_ix(mut rt.host,node)
+    if eme_n(rt,o,16) != i.to_u64() { return false }
+    if r28_current(rt,o) && (eme_n(rt,o,24) != 0 || eme_n(rt,o,25) != 0) { return true }
+    if eme_n(rt,o,23) != 0 || eme_n(rt,o,24) != 0 || eme_n(rt,o,25) != 0 || eme_n(rt,o,32) != 0 { return false }
+    rt.host.html_api.media[i].generation += 1
+    rt.host.html_api.media[i].duration = std.f64.NAN
+    rt.host.html_api.media[i].time = 0.0
+    rt.host.html_api.media[i].network = 2
+    rt.host.html_api.media[i].url = url
+    let generation = rt.host.html_api.media[i].generation
+    eme_set(mut rt,o,32,generation)
+    r28_issue(mut rt,o,1)
+}
+pub struct NativeStreamRequest {
+    pub epoch: u64
+    pub serial: u64
+    pub op: str
+    pub data: str
+    pub accepted: u64
+}
+pub fn native_stream_take(mut rt: js.Runtime) -> Option<NativeStreamRequest> {
+    let o = r28_root(rt)
+    if !r28_current(rt,o) || eme_n(rt,o,25) == 0 || eme_n(rt,o,26) != 0 { return .None }
+    let op = eme_n(rt,o,25)
+    eme_set(mut rt,o,26,1)
+    let data = if op == 2 { rt.to_utf8(rt.hidden(o,28)) } else { "" }
+    if op == 2 {
+        let target = unwrap(rt,rt.hidden(o,20))
+        let _ = fire_event(mut rt,target,"updatestart",false,false,false)
+    }
+    .Some(NativeStreamRequest { epoch:eme_n(rt,o,1),serial:eme_n(rt,o,27),op:if op == 1 {"attach"} else if op == 2 {"append"} else {"end"},data,accepted:eme_n(rt,o,30) })
+}
+pub fn native_stream_ack(mut rt: js.Runtime,epoch: u64,serial: u64,ok: bool,accepted: u64,frames: u64) -> bool {
+    let o = r28_root(rt)
+    if !r28_current(rt,o) || eme_n(rt,o,1) != epoch || eme_n(rt,o,27) != serial || eme_n(rt,o,26) != 1 || eme_n(rt,o,25) == 0 { return false }
+    let op = eme_n(rt,o,25)
+    let old = eme_n(rt,o,30)
+    let old_frames = eme_n(rt,o,31)
+    let expect = if op == 2 { old+eme_n(rt,o,29) } else { old }
+    if ok && (accepted != expect || accepted > 65536 || frames < old_frames || frames > 60000) { return false }
+    // The public non-decrypting fixture can never acknowledge PCM.
+    // Real PCM progress requires a usable actual CDM key in this document.
+    if ok && frames > 0 && (rt.to_utf8(rt.hidden(o,2)) != "com.widevine.alpha" || eme_n(rt,o,6) != 2 || !rt.hidden(o,15).is_string()) { return false }
+    if !ok && (accepted != old || frames != old_frames) { return false }
+    eme_set(mut rt,o,25,0)
+    eme_set(mut rt,o,26,0)
+    eme_set(mut rt,o,29,0)
+    rt.set_hidden(o,28,js.UNDEFINED)
+    let i = eme_n(rt,o,16).to_u32()
+    if !ok {
+        eme_set(mut rt,o,24,3)
+        rt.host.html_api.media[i].network = 3
+        if op == 2 {
+            let target = unwrap(rt,rt.hidden(o,20))
+            let _ = fire_event(mut rt,target,"error",false,false,false)
+            let _ = fire_event(mut rt,target,"updateend",false,false,false)
+        }
+        return true
+    }
+    eme_set(mut rt,o,30,accepted)
+    eme_set(mut rt,o,31,frames)
+    if op == 1 {
+        eme_set(mut rt,o,24,1)
+        let target = unwrap(rt,rt.hidden(o,19))
+        let _ = fire_event(mut rt,target,"sourceopen",false,false,false)
+    } else if op == 2 {
+        let target = unwrap(rt,rt.hidden(o,20))
+        let _ = fire_event(mut rt,target,"update",false,false,false)
+        let _ = fire_event(mut rt,target,"updateend",false,false,false)
+    } else {
+        eme_set(mut rt,o,24,2)
+        let target = unwrap(rt,rt.hidden(o,19))
+        let _ = fire_event(mut rt,target,"sourceended",false,false,false)
+    }
+    true
+}
