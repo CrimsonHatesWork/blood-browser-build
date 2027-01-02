@@ -1,0 +1,12 @@
+[package]
+name = "slipmat-blood-r35"
+version = "0.35.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+[dependencies]
+serde_json = "=1.0.151"
+base64 = "=0.22.1"
+blood-media-bridge = { path = "../rust-blood-bridge" }
+[[bin]]
+name = "slipmat-blood-r35"
+path = "main.rs"
