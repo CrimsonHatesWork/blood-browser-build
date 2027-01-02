@@ -1,0 +1,51 @@
+name: R31-R32 authentication configuration and stream window
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/r31-r32.yml'
+      - 'auth-registration-r31/**'
+      - 'stream-window-r32/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test registered token gate and report semantics
+        working-directory: auth-registration-r31
+        run: python3 -m unittest -v test_check.py
+      - name: Test fixed-size continuous synthetic PCM window
+        working-directory: stream-window-r32
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror test_window.cc -o /tmp/test-window
+          /tmp/test-window
+      - name: Download R29 browser
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p r29
+          gh run download 53247162772 --repo "$GITHUB_REPOSITORY" --name r29-generic-linux-x86_64-binaries --dir r29
+          cd r29
+          sha256sum -c SHA256SUMS.txt
+          tar -xzf blood-browser-generic-linux-x86_64.tar.gz
+      - name: Public SDK configuration probe with deliberately invalid token
+        run: |
+          python3 auth-registration-r31/check.py --browser "$GITHUB_WORKSPACE/r29/blood-browser" --fixture | tee r31-report.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('r31-report.json'))
+          assert r['sdkLoaded'] and r['configureInvoked']
+          assert not r['authenticationVerified'] and not r['playbackVerified']
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: r31-configuration-report
+          path: r31-report.json
+          if-no-files-found: ignore
