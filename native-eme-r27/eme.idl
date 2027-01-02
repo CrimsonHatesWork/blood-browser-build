@@ -1,0 +1,43 @@
+// Temporary audio EME, available only in a private opted-in test document.
+// No persistent sessions, hardware robustness or production playback claims.
+[Exposed=Window, SecureContext, Store=EventTarget]
+interface MediaKeySystemAccess {
+  readonly attribute DOMString keySystem;
+  object getConfiguration();
+  Promise<MediaKeys> createMediaKeys();
+};
+[Exposed=Window, SecureContext, Store=EventTarget]
+interface MediaKeys {
+  MediaKeySession createSession(optional DOMString sessionType = "temporary");
+  Promise<boolean> setServerCertificate(BufferSource serverCertificate);
+};
+[Exposed=Window, SecureContext, Store=EventTarget]
+interface MediaKeySession : EventTarget {
+  readonly attribute DOMString sessionId;
+  readonly attribute unrestricted double expiration;
+  readonly attribute object closed;
+  readonly attribute MediaKeyStatusMap keyStatuses;
+  Promise<undefined> generateRequest(DOMString initDataType, BufferSource initData);
+  Promise<undefined> update(BufferSource response);
+  Promise<undefined> close();
+  Promise<boolean> load(DOMString sessionId);
+  Promise<undefined> remove();
+  attribute EventHandler onmessage;
+  attribute EventHandler onkeystatuseschange;
+};
+[Exposed=Window, SecureContext, Store=EventTarget]
+interface MediaKeyStatusMap {
+  readonly attribute unsigned long size;
+  boolean has(BufferSource keyId);
+  any get(BufferSource keyId);
+};
+[Exposed=Window]
+interface MediaKeyMessageEvent : Event {
+  readonly attribute DOMString messageType;
+  readonly attribute ArrayBuffer message;
+};
+[Exposed=Window]
+interface MediaEncryptedEvent : Event {
+  readonly attribute DOMString initDataType;
+  readonly attribute ArrayBuffer? initData;
+};
