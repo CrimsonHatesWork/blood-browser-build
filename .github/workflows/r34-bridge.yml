@@ -1,0 +1,43 @@
+name: Verify native Rust bridge on unified Blood
+on:
+  workflow_run:
+    workflows: ['Build R33-R34 unified Slipmat Blood browser']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      r34_run:
+        description: Completed R34 browser run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bridge:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile actual native Rust bridge
+        working-directory: slipmat-native-r8
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo build --release
+      - name: Test clear generated audio through unified browser and native decoder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.r34_run }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsndfile1 libasound2t64
+          mkdir -p r34 r14
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name r34-generic-linux-x86_64-binaries --dir r34
+          (cd r34 && sha256sum -c SHA256SUMS.txt && tar -xzf blood-browser-generic-linux-x86_64.tar.gz)
+          gh run download 53160064662 --repo "$GITHUB_REPOSITORY" --name r6-generic-linux-x86_64-binaries --dir r14
+          (cd r14 && sha256sum -c SHA256SUMS.txt && tar -xzf media-lab-r3-generic-linux-x86_64.tar.gz)
+          slipmat-native-r8/target/release/slipmat-blood-native-check ./r34/blood-browser ./r14/media-lab
