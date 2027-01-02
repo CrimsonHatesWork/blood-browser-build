@@ -1,0 +1,40 @@
+name: Verify R35 native Slipmat queue
+on:
+  push:
+    paths: ['slipmat-r35/**', 'lifecycle-r34/test_launch.py', '.github/workflows/r35.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build native daemon and queue unit tests
+        run: |
+          cargo test --locked --manifest-path slipmat-r35/Cargo.toml
+          cargo build --locked --release --manifest-path slipmat-r35/Cargo.toml
+      - name: Test unified browser and actual native sink
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsndfile1 libasound2t64 ffmpeg
+          mkdir -p r34 r14
+          gh run download 53249539717 --repo "$GITHUB_REPOSITORY" --name r34-generic-linux-x86_64-binaries --dir r34
+          (cd r34 && sha256sum -c SHA256SUMS.txt && tar -xzf blood-browser-generic-linux-x86_64.tar.gz)
+          gh run download 53160064662 --repo "$GITHUB_REPOSITORY" --name r6-generic-linux-x86_64-binaries --dir r14
+          (cd r14 && sha256sum -c SHA256SUMS.txt && tar -xzf media-lab-r3-generic-linux-x86_64.tar.gz)
+          BLOOD_BROWSER="$PWD/r34/blood-browser" python3 lifecycle-r34/test_launch.py
+          python3 slipmat-r35/test_queue_ipc.py slipmat-r35/target/release/slipmat-blood-r35 r34/blood-browser r14/media-lab
+          python3 slipmat-r35/test_hls.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: r35-native-daemon
+          path: slipmat-r35/target/release/slipmat-blood-r35
+          retention-days: 7
