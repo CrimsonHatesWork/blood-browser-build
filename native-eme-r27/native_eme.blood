@@ -86,7 +86,7 @@ priv fn eme_access(mut rt: js.Runtime, system: str, configs: Vec<js.Value>) -> j
     rt.resolve(p,value)
     p
 }
-pub fn MediaKeySystemAccess_key_system(rt: js.Runtime, this: Handle) -> str {
+pub fn MediaKeySystemAccess_key_system(mut rt: js.Runtime, this: Handle) -> str {
     let o = eme_root(rt)
     if eme_valid(rt,o,3,this) { rt.to_utf8(rt.hidden(o,2)) } else { "" }
 }
@@ -183,7 +183,7 @@ pub fn MediaKeySession_load(mut rt: js.Runtime,this: Handle,id: str) -> js.Value
 pub fn MediaKeySession_remove(mut rt: js.Runtime,this: Handle) -> js.Value fails { js.Throw } {
     fail html_error(mut rt,"NotSupportedError")
 }
-pub fn MediaKeySession_session_id(rt: js.Runtime,this: Handle) -> str {
+pub fn MediaKeySession_session_id(mut rt: js.Runtime,this: Handle) -> str {
     let o = eme_root(rt)
     if eme_valid(rt,o,5,this) && rt.hidden(o,13).is_string() { rt.to_utf8(rt.hidden(o,13)) } else { "" }
 }
