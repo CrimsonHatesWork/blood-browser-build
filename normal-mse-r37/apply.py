@@ -12,10 +12,11 @@ def replace(p,a,b):
     s=p.read_text()
     if s.count(a)!=1:raise RuntimeError((p,a,s.count(a)))
     p.write_text(s.replace(a,b,1))
+replace(web/'html_state.blood','    pub native_eme_probe: u64 = 0','    pub native_eme_probe: u64 = 0\n    pub native_eme_url: str = ""')
 p=web/'native_eme.blood'
 replace(p,'if packed == 0 || rt.host.doc.url != "about:blank" { return js.UNDEFINED }','if packed == 0 { return js.UNDEFINED }')
-replace(p,'    o\n}\npriv fn eme_n','''    if rt.hidden(o,42).is_string() {
-        if rt.host.doc.url != rt.to_utf8(rt.hidden(o,42)) { return js.UNDEFINED }
+replace(p,'    o\n}\npriv fn eme_n','''    if !rt.host.html_api.native_eme_url.is_empty() {
+        if rt.host.doc.url != rt.host.html_api.native_eme_url { return js.UNDEFINED }
     } else if rt.host.doc.url != "about:blank" { return js.UNDEFINED }
     o
 }
@@ -50,6 +51,7 @@ replace(p,'for i in 0u32..42u32','for i in 0u32..44u32')
 replace(p,'    rt.set_hidden(o,2,v)\n    true','''    rt.set_hidden(o,2,v)
     if system == "org.slipmat.clear" { eme_set(mut rt,o,43,1) }
     else { eme_set(mut rt,o,43,0) }
+    rt.host.html_api.native_eme_url = base.own(url)
     if !url.is_empty() {
         let bound = rt.str(base.own(url))
         rt.set_hidden(o,42,bound)
