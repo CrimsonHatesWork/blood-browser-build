@@ -1,0 +1,47 @@
+name: R30 MusicKit SDK session compatibility
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/r30.yml'
+      - 'musickit-session-r30/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compatibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test session transport and origin restrictions
+        working-directory: musickit-session-r30
+        run: python3 -m unittest -v test_session.py
+      - name: Download and verify compiled R28 browser
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p r28
+          gh run download 53245545233 --repo "$GITHUB_REPOSITORY" --name r28-generic-linux-x86_64-binaries --dir r28
+          cd r28
+          sha256sum -c SHA256SUMS.txt
+          tar -xzf blood-browser-generic-linux-x86_64.tar.gz
+      - name: Probe public SDK with synthetic token only
+        run: |
+          set -euo pipefail
+          python3 musickit-session-r30/probe.py --browser "$GITHUB_WORKSPACE/r28/blood-browser" --port 0 | tee musickit-session-report.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open("musickit-session-report.json"))
+          assert r["sdkLoaded"], "Public MusicKit SDK failed to load"
+          assert r["configureInvoked"], "SDK configure was not invoked"
+          assert not r["actualSessionForwarded"] and not r["playbackVerified"]
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: r30-musickit-session-report
+          path: musickit-session-report.json
+          if-no-files-found: ignore
