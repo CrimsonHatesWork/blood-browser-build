@@ -1,0 +1,26 @@
+name: Test R38 native session lifecycle and CBCS metadata
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/r38.yml'
+      - 'cdm-session-r38/**'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile public ABI tests
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/abi"
+          for f in content_decryption_module.h content_decryption_module_export.h; do
+            curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "https://chromium.googlesource.com/chromium/cdm/+/de15835e4369e8915bfb86744e158c847c96d936/$f?format=TEXT" | base64 -d > "$RUNNER_TEMP/abi/$f"
+          done
+          clang++ -std=c++20 -O2 -Wall -Wextra -Werror -I"$RUNNER_TEMP/abi" -Icdm-host-r9 cdm-session-r38/test_sessions.cc -pthread -ldl -o "$RUNNER_TEMP/r38-test"
+          "$RUNNER_TEMP/r38-test"
