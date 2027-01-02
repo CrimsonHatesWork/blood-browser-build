@@ -1,0 +1,187 @@
+/// R29 private fixture playback control. The sink owns the playback clock;
+/// page play/pause/seek cannot advance it without a trusted host acknowledgment.
+/// EME/MSE still only opt in in a disposable local blank document.
+namespace web
+
+// slots 33..41: enabled, sink phase, pending op, taken, command serial,
+// seek target frame, pending play promise, report sequence, position frame.
+priv fn r29_root(mut rt: js.Runtime) -> js.Value {
+    let o = r28_root(rt)
+    if r28_current(mut rt,o) && eme_n(rt,o,33) == 1 { o } else { js.UNDEFINED }
+}
+pub fn native_playback_enable(mut rt: js.Runtime,epoch: u64) -> bool {
+    let o = r28_root(rt)
+    if !r28_current(mut rt,o) || eme_n(rt,o,1) != epoch || eme_n(rt,o,33) != 0 || eme_n(rt,o,24) != 1 { return false }
+    eme_set(mut rt,o,33,1)
+    eme_set(mut rt,o,34,1)
+    true
+}
+priv fn r29_for(mut rt: js.Runtime,node: base.NodeId) -> js.Value {
+    let o = r29_root(mut rt)
+    if !o.is_object() { return js.UNDEFINED }
+    let i = eme_n(rt,o,16).to_u32()
+    if rt.host.html_api.media[i].node == node { o } else { js.UNDEFINED }
+}
+priv fn r29_event(mut rt: js.Runtime,o: js.Value,name: str) {
+    let i = eme_n(rt,o,16).to_u32()
+    let g = rt.host.html_api.media[i].generation
+    let node = rt.host.html_api.media[i].node
+    rt.host.view.scripts.media_events.push((i,g,node,base.own(name)))
+}
+priv fn r29_finish(mut rt: js.Runtime,o: js.Value,ok: bool,reason: str) {
+    let p = rt.hidden(o,39)
+    if !p.is_undefined() {
+        rt.set_hidden(o,39,js.UNDEFINED)
+        if ok { rt.resolve(p,js.UNDEFINED) }
+        else { let e = html_error(mut rt,reason);rt.reject(p,e.v) }
+    }
+}
+priv fn r29_issue(mut rt: js.Runtime,o: js.Value,op: u64,target: u64) -> bool {
+    let serial = eme_n(rt,o,37)
+    if serial >= 9007199254740991 { return false }
+    eme_set(mut rt,o,37,serial+1)
+    eme_set(mut rt,o,35,op)
+    eme_set(mut rt,o,36,0)
+    eme_set(mut rt,o,38,target)
+    eme_set(mut rt,o,40,0)
+    true
+}
+priv fn r29_play(mut rt: js.Runtime,node: base.NodeId) -> js.Value fails { js.Throw } {
+    let o = r29_for(mut rt,node)
+    if !o.is_object() || eme_n(rt,o,34) >= 4 { fail html_error(mut rt,"NotSupportedError") }
+    if !rt.hidden(o,39).is_undefined() { return rt.hidden(o,39) }
+    let p = rt.new_promise()
+    if eme_n(rt,o,34) == 2 && eme_n(rt,o,35) == 0 { rt.resolve(p,js.UNDEFINED);return p }
+    if eme_n(rt,o,35) != 0 || !r29_issue(mut rt,o,1,0) { fail html_error(mut rt,"InvalidStateError") }
+    rt.set_hidden(o,39,p)
+    p
+}
+priv fn r29_pause(mut rt: js.Runtime,node: base.NodeId) {
+    let o = r29_for(mut rt,node)
+    if !o.is_object() { return }
+    let state = eme_n(rt,o,34)
+    if state == 4 || state == 5 { return }
+    if state == 1 && eme_n(rt,o,35) == 0 { return }
+    r29_finish(mut rt,o,false,"AbortError")
+    let _ = r29_issue(mut rt,o,2,0)
+}
+priv fn r29_seek(mut rt: js.Runtime,node: base.NodeId,t: f64) -> bool {
+    let o = r29_for(mut rt,node)
+    if !o.is_object() { return false }
+    if !t.is_finite() || t < 0.0 || t > eme_n(rt,o,31).to_f64()/48000.0 || eme_n(rt,o,35) != 0 || eme_n(rt,o,34) == 5 { return true }
+    let target = (t*48000.0).round().to_u64()
+    if target > eme_n(rt,o,31) { return true }
+    if r29_issue(mut rt,o,3,target) { r29_event(mut rt,o,"seeking") }
+    true
+}
+priv fn r29_paused(mut rt: js.Runtime,node: base.NodeId) -> bool {
+    let o = r29_for(mut rt,node)
+    if !o.is_object() { return true }
+    let state = eme_n(rt,o,34)
+    state != 2 && state != 3
+}
+priv fn r29_ended(mut rt: js.Runtime,node: base.NodeId) -> bool {
+    let o = r29_for(mut rt,node)
+    o.is_object() && eme_n(rt,o,34) == 4
+}
+priv fn r29_seeking(mut rt: js.Runtime,node: base.NodeId) -> bool {
+    let o = r29_for(mut rt,node)
+    o.is_object() && eme_n(rt,o,35) == 3
+}
+priv fn r29_ready(mut rt: js.Runtime,node: base.NodeId) -> u16 {
+    let o = r29_for(mut rt,node)
+    if !o.is_object() { return 0 }
+    let buffered = eme_n(rt,o,31)
+    let position = eme_n(rt,o,41)
+    if eme_n(rt,o,34) == 5 || buffered == 0 { return 0 }
+    if buffered <= position { if eme_n(rt,o,24) == 2 { 2 } else { 1 } }
+    else if buffered-position >= 8192 || eme_n(rt,o,24) == 2 { 4 } else { 2 }
+}
+pub struct NativePlaybackRequest {
+    pub epoch: u64
+    pub serial: u64
+    pub op: str
+    pub target: u64
+}
+pub fn native_playback_take(mut rt: js.Runtime) -> Option<NativePlaybackRequest> {
+    let o = r29_root(mut rt)
+    if !o.is_object() || eme_n(rt,o,35) == 0 || eme_n(rt,o,36) != 0 { return .None }
+    let op = eme_n(rt,o,35)
+    eme_set(mut rt,o,36,1)
+    .Some(NativePlaybackRequest { epoch:eme_n(rt,o,1),serial:eme_n(rt,o,37),op:if op == 1 {"play"} else if op == 2 {"pause"} else {"seek"},target:eme_n(rt,o,38) })
+}
+priv fn r29_valid_state(mut rt: js.Runtime,o: js.Value,state: u64,pos: u64) -> bool {
+    if state < 1 || state > 5 || pos > eme_n(rt,o,31) { return false }
+    if state == 4 && (eme_n(rt,o,24) != 2 || pos != eme_n(rt,o,31) || pos == 0) { return false }
+    // A non-decrypting public fixture can test waiting/rejection, never
+    // audible playback or nonzero clock progress.
+    if pos > 0 || state == 2 || state == 4 {
+        if rt.to_utf8(rt.hidden(o,2)) != "com.widevine.alpha" || eme_n(rt,o,6) != 2 || !rt.hidden(o,15).is_string() { return false }
+    }
+    true
+}
+priv fn r29_commit(mut rt: js.Runtime,o: js.Value,state: u64,pos: u64,op: u64) {
+    let old = eme_n(rt,o,34)
+    let old_pos = eme_n(rt,o,41)
+    eme_set(mut rt,o,34,state)
+    eme_set(mut rt,o,41,pos)
+    let i = eme_n(rt,o,16).to_u32()
+    rt.host.html_api.media[i].time = pos.to_f64()/48000.0
+    if pos != old_pos || op == 3 { r29_event(mut rt,o,"timeupdate") }
+    if op == 3 { r29_event(mut rt,o,"seeked") }
+    if state == 2 {
+        if old == 1 { r29_event(mut rt,o,"play") }
+        if old != 2 { r29_event(mut rt,o,"playing") }
+        r29_finish(mut rt,o,true,"")
+    } else if state == 3 && old != 3 {
+        if old == 1 { r29_event(mut rt,o,"play") }
+        r29_event(mut rt,o,"waiting")
+    } else if state == 1 && old != 1 { r29_event(mut rt,o,"pause") }
+    else if state == 4 && old != 4 { r29_finish(mut rt,o,true,"");r29_event(mut rt,o,"ended") }
+    else if state == 5 {
+        r29_finish(mut rt,o,false,"OperationError")
+        r29_event(mut rt,o,"error")
+    }
+}
+pub fn native_playback_ack(mut rt: js.Runtime,epoch: u64,serial: u64,ok: bool,state: u64,pos: u64) -> bool {
+    let o = r29_root(mut rt)
+    if !o.is_object() || eme_n(rt,o,1) != epoch || eme_n(rt,o,37) != serial || eme_n(rt,o,36) != 1 || eme_n(rt,o,35) == 0 { return false }
+    let op = eme_n(rt,o,35)
+    if ok {
+        if !r29_valid_state(mut rt,o,state,pos) || state == 5 { return false }
+        if op == 1 && state != 2 && state != 3 { return false }
+        if op == 2 && state != 1 && state != 4 { return false }
+        if op == 3 && pos != eme_n(rt,o,38) { return false }
+        if op != 3 && pos < eme_n(rt,o,41) { return false }
+    } else if state != eme_n(rt,o,34) || pos != eme_n(rt,o,41) { return false }
+    eme_set(mut rt,o,35,0)
+    eme_set(mut rt,o,36,0)
+    if !ok {
+        if op == 1 { r29_finish(mut rt,o,false,"OperationError") }
+        if op == 3 { r29_event(mut rt,o,"seeked") }
+        return true
+    }
+    r29_commit(mut rt,o,state,pos,op)
+    true
+}
+pub fn native_playback_report(mut rt: js.Runtime,epoch: u64,serial: u64,seq: u64,state: u64,pos: u64) -> bool {
+    let o = r29_root(mut rt)
+    if !o.is_object() || eme_n(rt,o,1) != epoch || eme_n(rt,o,37) != serial || eme_n(rt,o,35) != 0 || seq <= eme_n(rt,o,40) || pos < eme_n(rt,o,41) { return false }
+    if !r29_valid_state(mut rt,o,state,pos) { return false }
+    let old = eme_n(rt,o,34)
+    if old == 1 && (state != 1 || pos != eme_n(rt,o,41)) { return false }
+    if old == 4 && state != 4 || old == 5 && state != 5 { return false }
+    eme_set(mut rt,o,40,seq)
+    r29_commit(mut rt,o,state,pos,0)
+    true
+}
+priv fn r29_stream_update(mut rt: js.Runtime,o: js.Value,op: u64,old_frames: u64,frames: u64) {
+    if eme_n(rt,o,33) != 1 { return }
+    let i = eme_n(rt,o,16).to_u32()
+    if old_frames == 0 && frames > 0 { r29_event(mut rt,o,"loadeddata");r29_event(mut rt,o,"canplay") }
+    if op == 3 && frames > 0 {
+        rt.host.html_api.media[i].duration = frames.to_f64()/48000.0
+        r29_event(mut rt,o,"durationchange")
+        r29_event(mut rt,o,"loadedmetadata")
+    }
+}
